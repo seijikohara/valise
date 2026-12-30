@@ -1,0 +1,10 @@
+//! Tests with real archives. The tools of macOS and the crates of the formats
+//! create most of them.
+
+mod attacks;
+mod common;
+mod creation;
+mod disk_images;
+mod extraction;
+mod reading;
+mod recovery;

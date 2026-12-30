@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- A suitcase with a half-open zipper. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#E9D9BE"/>
+  <path d="M402 330V272C402 246 422 226 448 226H576C602 226 622 246 622 272V330" fill="none" stroke="#6B3B22" stroke-width="44" stroke-linecap="round"/>
+  <rect x="196" y="318" width="632" height="462" rx="72" fill="#B4612F"/>
+  <rect x="196" y="500" width="632" height="60" fill="#6B3B22"/>
+  <g fill="#F2C879">
+    <rect x="222" y="524" width="26" height="28" rx="6"/>
+    <rect x="268" y="508" width="26" height="28" rx="6"/>
+    <rect x="314" y="524" width="26" height="28" rx="6"/>
+    <rect x="360" y="508" width="26" height="28" rx="6"/>
+    <rect x="406" y="524" width="26" height="28" rx="6"/>
+    <rect x="452" y="508" width="26" height="28" rx="6"/>
+    <rect x="498" y="524" width="26" height="28" rx="6"/>
+    <rect x="544" y="508" width="26" height="28" rx="6"/>
+    <rect x="590" y="524" width="26" height="28" rx="6"/>
+  </g>
+  <path d="M628 508H672A22 22 0 0 1 694 530V530A22 22 0 0 1 672 552H628Z" fill="#F2C879"/>
+  <rect x="646" y="530" width="26" height="124" rx="13" fill="#F2C879"/>
+</svg>

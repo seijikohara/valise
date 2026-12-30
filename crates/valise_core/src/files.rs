@@ -1,0 +1,253 @@
+//! Moves and names files.
+
+use std::{
+    fmt,
+    fs::{self, Metadata},
+    io,
+    os::unix::fs::MetadataExt as _,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use rustix::{
+    fs::{CWD, RenameFlags},
+    io::Errno,
+};
+use unicode_normalization::UnicodeNormalization as _;
+
+use crate::{Error, staging::Staging};
+
+/// Moves an item to the trash. This crate calls no function of macOS, so the caller
+/// passes it.
+#[derive(Clone)]
+pub struct Trash(Arc<TrashFunction>);
+
+/// The function returns an explanation for the user if the item stays.
+type TrashFunction = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
+
+impl Trash {
+    /// Creates a trash from a function. The function can run in any thread. It returns
+    /// an explanation for the user if the item stays in its place.
+    pub fn new(
+        move_to_trash: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(move_to_trash))
+    }
+}
+
+impl fmt::Debug for Trash {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_tuple("Trash").finish_non_exhaustive()
+    }
+}
+
+/// Two values are equal if one is a clone of the other.
+impl PartialEq for Trash {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Trash {}
+
+/// Moves files, and moves all of them back unless the caller calls
+/// [`Self::finish`].
+pub struct Moves<'a> {
+    /// The folder for the files that the new ones replace.
+    staging: &'a mut Staging,
+    /// The old and the new path of each file.
+    moves: Vec<(PathBuf, PathBuf)>,
+    /// The positions of the replaced files in `moves`.
+    replaced: Vec<usize>,
+}
+
+impl<'a> Moves<'a> {
+    pub fn new(staging: &'a mut Staging) -> Self {
+        Self {
+            staging,
+            moves: Vec::new(),
+            replaced: Vec::new(),
+        }
+    }
+
+    /// Moves a file without replacing another one.
+    pub fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        rename_new(from, to)?;
+        self.moves.push((from.to_owned(), to.to_owned()));
+        Ok(())
+    }
+
+    /// Moves an existing item into the hidden folder. All items must come from the
+    /// same folder, so their names are different.
+    pub fn put_aside(&mut self, path: &Path) -> io::Result<()> {
+        if self.replaced.is_empty() {
+            self.staging.save_record();
+        }
+        let folder = self.staging.replaced_folder();
+        fs::create_dir_all(&folder)?;
+        // The item gets the same name again if it moves back.
+        let path = stored_path(path);
+        let place = folder.join(path.file_name().unwrap_or_default());
+        self.rename(&path, &place)?;
+        self.replaced.push(self.moves.len() - 1);
+        Ok(())
+    }
+
+    /// Moves the items from [`Self::put_aside`] to the trash. One call moves all of
+    /// them, so an error concerns all items.
+    pub fn trash_replaced(&self, trash: Option<&Trash>) -> Result<(), Error> {
+        let Some(&first) = self.replaced.first() else {
+            return Ok(());
+        };
+        let (path, place) = &self.moves[first];
+        let item = match self.replaced.len() {
+            1 => place,
+            _ => &self.staging.replaced_folder(),
+        };
+        trash
+            .ok_or_else(|| "There is no trash.".to_owned())
+            .and_then(|trash| (trash.0)(item))
+            .map_err(|reason| Error::NotReplaced {
+                path: path.clone(),
+                reason,
+            })
+    }
+
+    pub fn finish(mut self) {
+        self.moves.clear();
+    }
+}
+
+impl Drop for Moves<'_> {
+    fn drop(&mut self) {
+        for (from, to) in self.moves.drain(..).rev() {
+            if let Err(error) = rename_new(&to, &from) {
+                // The hidden folder contains a file of the user.
+                self.staging.keep();
+                log::error!("cannot move {} back: {error}", to.display());
+            }
+        }
+    }
+}
+
+/// Moves an item on the same volume without replacing another one.
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::AlreadyExists`] if `to` exists, or the error of macOS.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    match rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        // Some file systems, such as network volumes, do not support the flag.
+        Err(Errno::NOTSUP | Errno::INVAL) if !exists(to) => fs::rename(from, to),
+        Err(Errno::NOTSUP | Errno::INVAL) => Err(io::ErrorKind::AlreadyExists.into()),
+        result => Ok(result?),
+    }
+}
+
+/// Returns whether a path exists. A link without a target also exists.
+pub fn exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// Returns `path` with the name that the disk stores. A path with the name "D" also
+/// finds the item "d". A link keeps the name in `path`.
+fn stored_path(path: &Path) -> PathBuf {
+    let is_link = path.symlink_metadata().is_ok_and(|item| item.is_symlink());
+    let real = if is_link {
+        None
+    } else {
+        path.canonicalize().ok()
+    };
+    let simplify = |path: &Path| {
+        let name = path.file_name()?.to_str()?;
+        Some(name.to_lowercase().nfc().collect::<String>())
+    };
+    match real {
+        // A file with several hard links can have another real path.
+        Some(real) if simplify(&real).is_some() && simplify(&real) == simplify(path) => {
+            path.with_file_name(real.file_name().unwrap_or_default())
+        }
+        _ => path.to_owned(),
+    }
+}
+
+/// Returns the numbers that identify a file, also under another name.
+pub fn identity(metadata: &Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
+}
+
+/// Creates an item with `create`. Tries the names "a 2", "a 3", and so on while the
+/// name exists. The disk decides which names are equal, for example "A" and "a".
+pub fn create_unique<T>(
+    path: &Path,
+    is_folder: bool,
+    mut create: impl FnMut(&Path) -> io::Result<T>,
+) -> io::Result<(T, PathBuf)> {
+    let mut candidate = path.to_owned();
+    let mut number = 2;
+    loop {
+        match create(&candidate) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                candidate = numbered(path, number, is_folder);
+                number += 1;
+            }
+            result => return result.map(|value| (value, candidate)),
+        }
+    }
+}
+
+/// Returns `path` with a number, such as "a 2.txt".
+pub fn numbered(path: &Path, number: usize, is_folder: bool) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // The dot in the name of a folder does not start an extension.
+    let split = match name.rfind('.') {
+        Some(index) if index > 0 && !is_folder => index,
+        _ => name.len(),
+    };
+    let (stem, extension) = name.split_at(split);
+    path.with_file_name(format!("{stem} {number}{extension}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_the_number_before_the_extension() {
+        let numbered = |name: &str, is_folder| {
+            let path = numbered(&Path::new("d").join(name), 2, is_folder);
+            path.to_str().unwrap().to_owned()
+        };
+        assert_eq!(numbered("a.txt", false), "d/a 2.txt");
+        assert_eq!(numbered("a.txt", true), "d/a.txt 2");
+        assert_eq!(numbered("a", false), "d/a 2");
+        assert_eq!(numbered(".profile", false), "d/.profile 2");
+    }
+
+    #[test]
+    fn an_unfinished_move_has_no_effect() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        fs::write(path("old"), "old").unwrap();
+        let mut staging = Staging::new(folder.path(), None).unwrap();
+        fs::write(staging.path().join("new"), "new").unwrap();
+        let new = staging.path().join("new");
+
+        let mut moves = Moves::new(&mut staging);
+        let error = moves.rename(&new, &path("old")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        moves.put_aside(&path("old")).unwrap();
+        moves.rename(&new, &path("old")).unwrap();
+        assert_eq!(fs::read(path("old")).unwrap(), b"new");
+        drop(moves);
+        assert_eq!(fs::read(path("old")).unwrap(), b"old");
+
+        let mut moves = Moves::new(&mut staging);
+        moves.put_aside(&path("old")).unwrap();
+        moves.rename(&new, &path("old")).unwrap();
+        moves.finish();
+        drop(staging);
+        assert_eq!(fs::read(path("old")).unwrap(), b"new");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+}

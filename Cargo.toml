@@ -1,0 +1,76 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "MIT"
+repository = "https://github.com/seijikohara/valise"
+publish = false
+
+[workspace.dependencies]
+valise_core = { path = "crates/valise_core" }
+valise_libarchive = { path = "crates/valise_libarchive" }
+valise_macos = { path = "crates/valise_macos" }
+
+# The library contains GPUI, so the app always has a matching version of both.
+gpui-kit = { version = "1.2.0", features = ["syntect"] }
+
+anyhow = "1"
+block2 = "0.6"
+chardetng = "1"
+encoding_rs = "0.8"
+env_logger = "0.11"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+futures-channel = "0.3"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+jiff = "1"
+libc = "0.2"
+log = "0.4"
+lz4_flex = "1"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["encoder", "optimization", "std", "xz"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["objc2-uniform-type-identifiers"] }
+objc2-foundation = "0.3"
+objc2-uniform-type-identifiers = "0.3"
+raw-window-handle = "0.6"
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2", "compress", "deflate", "ppmd", "zstd"] }
+tempfile = "3"
+thiserror = "2"
+unicode-normalization = "0.1"
+zip = { version = "9", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
+zstd = { version = "0.14", default-features = false, features = ["zstdmt"] }
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+borrow_as_ptr = "warn"
+dbg_macro = "warn"
+missing_errors_doc = "warn"
+ptr_as_ptr = "warn"
+ptr_cast_constness = "warn"
+ref_as_ptr = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+
+# The debug information of the dependencies uses several gigabytes. Line tables are
+# sufficient for a backtrace.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"
