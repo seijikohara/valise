@@ -1,0 +1,933 @@
+//! Extracts items into a folder.
+//!
+//! The extraction writes into a hidden folder in the destination, and moves the
+//! result at the end. The final move needs no copy, because both folders are on
+//! the same volume. An error removes the hidden folder with its content. The items
+//! that the new ones replace move to the trash after all other steps.
+//!
+//! These steps prevent a write outside the hidden folder:
+//!
+//! 1. [`crate::safety::split_path`] refuses dangerous paths.
+//! 2. The extraction creates all folders first, then all files. It never replaces
+//!    an existing file.
+//! 3. The links are the last step, so no write can follow a link.
+//! 4. The extraction checks each link on the disk, and removes it if it leads
+//!    outside. The disk knows which names it treats as equal.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File, FileTimes, OpenOptions, Permissions},
+    io::{self, Read as _, Write as _},
+    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use rustix::{fs::XattrFlags, io::Errno};
+
+use crate::{
+    Archive, Control, Entry, EntryId, EntryKind, Error, Refusal, Trash,
+    archive::{BUFFER_SIZE, check_found},
+    control::Meter,
+    files::{Moves, create_unique, exists, identity},
+    format::{Data, Flow, Wanted},
+    safety::{Found, LONGEST_PATH, resolve_link},
+    staging::Staging,
+    volumes,
+};
+
+/// The highest normal ratio between the content and the archive. Text files reach
+/// about 100. A decompression bomb reaches 1000 and more.
+pub(crate) const MAXIMUM_RATIO: u64 = 300;
+/// The size that the content can always have, in bytes. Small files with zeros
+/// have a high ratio, and are harmless.
+const HARMLESS_SIZE: u64 = 1 << 30;
+/// The largest space that stays free, in bytes. macOS does not work well with a full
+/// disk.
+const SPACE_RESERVE: u64 = 256 << 20;
+/// The part of a small volume that stays free: 1%. macOS does not use such a volume
+/// for its own files.
+const RESERVE_SHARE: u64 = 100;
+/// The extended attribute with the origin of a downloaded file. Gatekeeper checks
+/// files with this attribute.
+const QUARANTINE: &str = "com.apple.quarantine";
+/// The folder in the hidden folder for the new items.
+const NEW_FOLDER: &str = "items";
+/// The longest quarantine attribute that the extraction copies, in bytes.
+const LONGEST_QUARANTINE: usize = 4096;
+
+/// The permissions of a file without this information.
+const DEFAULT_FILE_MODE: u32 = 0o644;
+const DEFAULT_FOLDER_MODE: u32 = 0o755;
+/// The permissions that an archive can set. The mask removes the write access of
+/// other users, and the special bits such as setuid.
+const MODE_MASK: u32 = 0o755;
+/// The permissions that the owner always gets.
+const OWNER_FILE_MODE: u32 = 0o600;
+const OWNER_FOLDER_MODE: u32 = 0o700;
+
+/// The items for an extraction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Selection {
+    /// The whole archive. If the archive has more than one item at the top, the
+    /// extraction creates a folder with the name of the archive.
+    All,
+    /// Single items. Each one appears directly in the destination, together with
+    /// its content.
+    Items(Vec<EntryId>),
+}
+
+/// The rule for an item whose name already exists in the destination.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ConflictPolicy {
+    /// Add a number to the new name.
+    #[default]
+    KeepBoth,
+    /// Move the existing item to [`ExtractOptions::trash`]. A folder does not merge with
+    /// the existing one, so the trash receives its whole content.
+    Replace,
+    /// Do not extract the item.
+    Skip,
+}
+
+/// The options for [`Archive::extract`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtractOptions {
+    /// The password for encrypted items.
+    pub password: Option<String>,
+    /// The rule for existing names.
+    pub conflict: ConflictPolicy,
+    /// The place for the items that [`ConflictPolicy::Replace`] replaces. Without it, the
+    /// extraction replaces no item, and returns [`Error::NotReplaced`].
+    pub trash: Option<Trash>,
+    /// Whether the extraction contains the files that macOS made for its own use, such
+    /// as "`__MACOSX`". An item in [`Selection::Items`] is always part of it.
+    pub includes_mac_metadata: bool,
+    /// Whether the content can be much larger than the archive. Ask the user after
+    /// [`Error::SuspiciousSize`].
+    pub allows_suspicious_size: bool,
+    /// The folder for a small record of the running extraction. [`crate::recover`] needs
+    /// it after a crash to move the replaced items back. Without the record, they stay
+    /// in a hidden folder.
+    pub recovery_folder: Option<PathBuf>,
+}
+
+/// The result of [`Archive::extract`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Extraction {
+    /// The new items in the destination.
+    pub items: Vec<PathBuf>,
+    /// The number of new files.
+    pub files: usize,
+    /// The size of the new files in bytes.
+    pub bytes: u64,
+    /// The dangerous items that Valise did not extract.
+    pub refused: Vec<RefusedItem>,
+    /// The new items inside `items` that got a number, because the archive contains
+    /// more than one item with this name.
+    pub renamed: Vec<PathBuf>,
+    /// The existing items that [`ConflictPolicy::Skip`] left unchanged.
+    pub skipped: Vec<PathBuf>,
+}
+
+/// An item that Valise did not extract.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedItem {
+    /// The path in the archive.
+    pub path: String,
+    /// The reason.
+    pub reason: Refusal,
+}
+
+/// Returns the free space on the volume of a file or a folder in bytes.
+///
+/// # Errors
+///
+/// Returns an error if the path does not exist.
+pub fn available_space(path: &Path) -> Result<u64, Error> {
+    Ok(Volume::of(path)?.free)
+}
+
+/// The space on a volume in bytes.
+#[derive(Clone, Copy, Debug)]
+struct Volume {
+    size: u64,
+    free: u64,
+}
+
+impl Volume {
+    /// Finds the volume of a file or a folder.
+    fn of(path: &Path) -> Result<Self, Error> {
+        let space = rustix::fs::statvfs(path).map_err(|error| Error::file(path)(error.into()))?;
+        Ok(Self {
+            size: space.f_blocks.saturating_mul(space.f_frsize),
+            free: space.f_bavail.saturating_mul(space.f_frsize),
+        })
+    }
+}
+
+/// The items at the top of an extraction.
+struct Layout {
+    /// The name of the folder around the items.
+    wrapper: Option<String>,
+    tops: Vec<EntryId>,
+}
+
+impl Archive {
+    /// Returns the existing items that an extraction would meet. Ask the user for a
+    /// [`ConflictPolicy`] if the list is not empty.
+    pub fn conflicts(
+        &self,
+        selection: &Selection,
+        destination: &Path,
+        options: &ExtractOptions,
+    ) -> Vec<PathBuf> {
+        let layout = self.layout(selection, options.includes_mac_metadata);
+        let names = match &layout.wrapper {
+            Some(name) => vec![name.clone()],
+            None => layout
+                .tops
+                .iter()
+                .map(|id| self.entry(*id).name.clone())
+                .collect(),
+        };
+        // Two items of different folders can have the same name.
+        let mut found = HashSet::new();
+        let paths = names.into_iter().map(|name| destination.join(name));
+        paths
+            .filter(|path| found.insert(path.clone()) && exists(path))
+            .collect()
+    }
+
+    /// Extracts items into the folder `destination`. An error leaves no new file.
+    ///
+    /// The extraction restores the times and the permissions, but no special
+    /// permissions such as setuid. All items get the quarantine attribute of the
+    /// archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::PasswordRequired`] or [`Error::WrongPassword`] for encrypted
+    /// items, [`Error::SuspiciousSize`] for a possible trap, and other errors if the
+    /// archive is damaged or if the destination is not writable. Returns
+    /// [`Error::ReplacesArchive`] or [`Error::NotReplaced`] if an existing item has to
+    /// stay. Offer [`ConflictPolicy::KeepBoth`] in these cases.
+    pub fn extract(
+        &self,
+        selection: &Selection,
+        destination: &Path,
+        options: &ExtractOptions,
+        control: &Control,
+    ) -> Result<Extraction, Error> {
+        let mut result = Extraction::default();
+        let mut layout = self.layout(selection, options.includes_mac_metadata);
+        if options.conflict == ConflictPolicy::Skip {
+            let mut skip = |name: &str| {
+                let path = destination.join(name);
+                let is_existing = exists(&path);
+                if is_existing {
+                    result.skipped.push(path);
+                }
+                is_existing
+            };
+            match &layout.wrapper {
+                Some(name) if skip(name) => return Ok(result),
+                Some(_) => {}
+                None => layout.tops.retain(|id| !skip(&self.entry(*id).name)),
+            }
+            if layout.tops.is_empty() && !result.skipped.is_empty() {
+                return Ok(result);
+            }
+        }
+
+        let mut replaceable = HashSet::new();
+        if options.conflict == ConflictPolicy::Replace {
+            // The user does not have to wait for this error.
+            for path in self.conflicts(selection, destination, options) {
+                self.check_replaceable(&path)?;
+                replaceable.insert(path);
+            }
+        }
+
+        let mut staging = Staging::new(destination, options.recovery_folder.as_deref())?;
+        let mut writer = StagingWriter::new(self, options, &staging, &layout)?;
+        writer.is_whole = *selection == Selection::All;
+        writer.add_items(&layout.tops)?;
+        writer.write_files(control)?;
+        writer.write_links(control)?;
+        writer.finish_folders()?;
+        control.check()?;
+        if writer.tops.is_empty() {
+            return Err(Error::NothingToExtract);
+        }
+        let StagingWriter {
+            refused,
+            renamed,
+            files,
+            bytes,
+            root,
+            mut tops,
+            quarantine,
+            ..
+        } = writer;
+        tops.sort_unstable();
+        let new_items = if layout.wrapper.is_some() {
+            vec![root]
+        } else {
+            tops
+        };
+        let placed = self.place(
+            &new_items,
+            destination,
+            options,
+            &replaceable,
+            quarantine.as_deref(),
+            &mut staging,
+        )?;
+        result.skipped.extend(placed.skipped);
+        let placed = placed.items;
+        result.refused = refused;
+        result.renamed = final_paths(&renamed, &placed);
+        result.files = files;
+        result.bytes = bytes;
+        result.items = placed.into_iter().map(|(_, path)| path).collect();
+        Ok(result)
+    }
+
+    /// Moves the finished items into the destination, and the replaced ones into the
+    /// trash. An error moves everything back.
+    ///
+    /// `replaceable` contains the existing items that the user agreed to replace. A new
+    /// item with a number can find another existing item, which stays.
+    fn place(
+        &self,
+        new_items: &[PathBuf],
+        destination: &Path,
+        options: &ExtractOptions,
+        replaceable: &HashSet<PathBuf>,
+        quarantine: Option<&[u8]>,
+        staging: &mut Staging,
+    ) -> Result<Placed, Error> {
+        let mut placed = Placed::default();
+        let mut moves = Moves::new(staging);
+        for item in new_items {
+            let target = destination.join(item.file_name().unwrap_or_default());
+            if replaceable.contains(&target) && exists(&target) {
+                self.check_replaceable(&target)?;
+                moves.put_aside(&target).map_err(Error::file(&target))?;
+            }
+            let kind = item.symlink_metadata().map_err(Error::file(item))?;
+            let moved = if options.conflict == ConflictPolicy::Skip {
+                moves.rename(item, &target).map(|()| target.clone())
+            } else {
+                create_unique(&target, kind.is_dir(), |path| moves.rename(item, path))
+                    .map(|((), path)| path)
+            };
+            let path = match moved {
+                Ok(path) => path,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    placed.skipped.push(target);
+                    continue;
+                }
+                Err(error) => return Err(Error::file(target)(error)),
+            };
+            if !kind.is_symlink() {
+                // Some volumes keep the attribute in a second file, which can stay behind.
+                File::open(&path)
+                    .and_then(|file| set_quarantine(&file, quarantine))
+                    .map_err(Error::file(&path))?;
+            }
+            placed.items.push((item.clone(), path));
+        }
+        moves.trash_replaced(options.trash.as_ref())?;
+        moves.finish();
+        Ok(placed)
+    }
+
+    /// Returns an error if an existing item is the archive or a folder with the archive.
+    fn check_replaceable(&self, item: &Path) -> Result<(), Error> {
+        let find = |path: &Path| Some(identity(&path.symlink_metadata().ok()?));
+        let existing = find(item);
+        let is_archive = self.volumes().paths().any(|part| {
+            let real = part.canonicalize().unwrap_or_default();
+            let mut paths = part.ancestors().chain(real.ancestors());
+            existing.is_some() && paths.any(|path| find(path) == existing)
+        });
+        if is_archive {
+            return Err(Error::ReplacesArchive(item.to_owned()));
+        }
+        Ok(())
+    }
+
+    fn layout(&self, selection: &Selection, includes_mac_metadata: bool) -> Layout {
+        match selection {
+            Selection::All => {
+                let is_wanted = |id: &EntryId| {
+                    let entry = self.entry(*id);
+                    includes_mac_metadata || !entry.is_mac_metadata()
+                };
+                let tops: Vec<EntryId> = self.roots().iter().copied().filter(is_wanted).collect();
+                let safe = tops.iter().filter(|id| self.entry(**id).refusal.is_none());
+                let wrapper = (safe.count() > 1).then(|| volumes::stem(self.volumes().first()));
+                Layout { wrapper, tops }
+            }
+            Selection::Items(ids) => {
+                // An item inside another selected item comes with it.
+                let selected: HashSet<EntryId> = ids.iter().copied().collect();
+                let is_covered = |id: EntryId| {
+                    let mut parent = self.entry(id).parent;
+                    while let Some(id) = parent {
+                        if selected.contains(&id) {
+                            return true;
+                        }
+                        parent = self.entry(id).parent;
+                    }
+                    false
+                };
+                let mut tops: Vec<EntryId> =
+                    ids.iter().copied().filter(|id| !is_covered(*id)).collect();
+                tops.sort_unstable();
+                tops.dedup();
+                Layout {
+                    wrapper: None,
+                    tops,
+                }
+            }
+        }
+    }
+}
+
+/// The result of [`Archive::place`].
+#[derive(Default)]
+struct Placed {
+    /// The path in the hidden folder and the final path of each new item.
+    items: Vec<(PathBuf, PathBuf)>,
+    /// The existing items that kept a new item out of the destination.
+    skipped: Vec<PathBuf>,
+}
+
+/// Writes the items into the hidden folder.
+struct StagingWriter<'a> {
+    archive: &'a Archive,
+    options: &'a ExtractOptions,
+    /// Whether the extraction contains the whole archive.
+    is_whole: bool,
+    /// The folder that no link can leave.
+    root: PathBuf,
+    is_wrapped: bool,
+    quarantine: Option<Vec<u8>>,
+    /// The largest size of all new files.
+    limit: Limit,
+    /// Each folder stands before its content.
+    folders: Vec<(EntryId, PathBuf)>,
+    /// The new paths of each file. More than one path means hard links.
+    targets: HashMap<EntryId, Vec<(EntryId, PathBuf)>>,
+    symlinks: Vec<(EntryId, PathBuf)>,
+    /// The targets of links that the archive stores as data.
+    link_targets: HashMap<EntryId, Option<String>>,
+    refused: Vec<RefusedItem>,
+    /// The new items directly in `root`. A volume without extended attributes adds
+    /// other files, so the content of the folder is no substitute.
+    tops: Vec<PathBuf>,
+    /// The new items that got a number.
+    renamed: Vec<PathBuf>,
+    files: usize,
+    bytes: u64,
+}
+
+/// The largest size of an extraction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Limit {
+    /// The free space on the volume.
+    space: u64,
+    /// The part of `space` that stays free.
+    reserve: u64,
+    /// The largest size that is not suspicious.
+    size: u64,
+}
+
+impl Limit {
+    fn new(archive_size: u64, volume: Volume, allows_suspicious_size: bool) -> Self {
+        Self {
+            space: volume.free,
+            reserve: SPACE_RESERVE.min(volume.size / RESERVE_SHARE),
+            size: if allows_suspicious_size {
+                u64::MAX
+            } else {
+                archive_size
+                    .saturating_mul(MAXIMUM_RATIO)
+                    .max(HARMLESS_SIZE)
+            },
+        }
+    }
+
+    fn check(self, size: u64) -> Result<(), Error> {
+        let needed = size.saturating_add(self.reserve);
+        if size > self.size {
+            Err(Error::SuspiciousSize)
+        } else if size > 0 && needed > self.space {
+            Err(Error::NotEnoughSpace {
+                needed,
+                available: self.space,
+            })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl<'a> StagingWriter<'a> {
+    fn new(
+        archive: &'a Archive,
+        options: &'a ExtractOptions,
+        staging: &Staging,
+        layout: &Layout,
+    ) -> Result<Self, Error> {
+        let volume = Volume::of(staging.path())?;
+        // The hidden folder can also receive a replaced item. The new items need
+        // their own folder.
+        let mut root = staging.path().join(NEW_FOLDER);
+        fs::create_dir(&root).map_err(Error::file(&root))?;
+        if let Some(name) = &layout.wrapper {
+            root.push(name);
+            fs::create_dir(&root).map_err(Error::file(&root))?;
+        }
+        Ok(Self {
+            archive,
+            options,
+            is_whole: false,
+            root,
+            is_wrapped: layout.wrapper.is_some(),
+            quarantine: quarantine(archive.volumes().first()),
+            limit: Limit::new(archive.file_size(), volume, options.allows_suspicious_size),
+            folders: Vec::new(),
+            targets: HashMap::new(),
+            symlinks: Vec::new(),
+            link_targets: HashMap::new(),
+            refused: Vec::new(),
+            tops: Vec::new(),
+            renamed: Vec::new(),
+            files: 0,
+            bytes: 0,
+        })
+    }
+
+    /// Creates all folders, and collects the paths of all other items.
+    fn add_items(&mut self, tops: &[EntryId]) -> Result<(), Error> {
+        let mut rest: Vec<(EntryId, PathBuf)> = tops
+            .iter()
+            .rev()
+            .map(|id| (*id, self.root.clone()))
+            .collect();
+        while let Some((id, parent)) = rest.pop() {
+            let entry = self.archive.entry(id);
+            if let Some(reason) = entry.refusal {
+                self.refuse(id, reason);
+                continue;
+            }
+            let path = parent.join(&entry.name);
+            match entry.kind {
+                EntryKind::Folder => {
+                    // Two selected folders can have the same name. Inside a folder,
+                    // the names differ only in a way that the disk ignores.
+                    let can_merge = self.is_wrapped || parent != self.root;
+                    let created = create_unique(&path, true, |path| match fs::create_dir(path) {
+                        Err(error)
+                            if can_merge
+                                && error.kind() == io::ErrorKind::AlreadyExists
+                                && path.is_dir() =>
+                        {
+                            Ok(())
+                        }
+                        result => result,
+                    });
+                    if let Some(((), path)) = self.accept(id, &path, created)? {
+                        // The caller can select such an item itself.
+                        let is_wanted = |id: &&EntryId| {
+                            self.options.includes_mac_metadata
+                                || !self.archive.entry(**id).is_mac_metadata()
+                        };
+                        let children = entry.children.iter().rev().filter(is_wanted);
+                        rest.extend(children.map(|id| (*id, path.clone())));
+                        self.folders.push((id, path));
+                    }
+                }
+                EntryKind::File | EntryKind::HardLink => {
+                    let original = entry.original.unwrap_or(id);
+                    self.targets.entry(original).or_default().push((id, path));
+                }
+                EntryKind::Symlink => self.symlinks.push((id, path)),
+                EntryKind::Special => self.refuse(id, Refusal::Special),
+            }
+        }
+        Ok(())
+    }
+
+    fn refuse(&mut self, id: EntryId, reason: Refusal) {
+        self.refused.push(RefusedItem {
+            path: self.archive.entry_path(id),
+            reason,
+        });
+    }
+
+    /// Notes a new item with its value and its path on the disk. Refuses the item if
+    /// the disk cannot store its name. All other errors end the extraction.
+    fn accept<T>(
+        &mut self,
+        id: EntryId,
+        path: &Path,
+        result: io::Result<(T, PathBuf)>,
+    ) -> Result<Option<(T, PathBuf)>, Error> {
+        let error = match result {
+            Ok((value, new_path)) => {
+                if self.archive.entry(id).has_number || new_path != path {
+                    self.renamed.push(new_path.clone());
+                }
+                if new_path.parent() == Some(&self.root) {
+                    self.tops.push(new_path.clone());
+                }
+                return Ok(Some((value, new_path)));
+            }
+            Err(error) => error,
+        };
+        let reason = match Errno::from_io_error(&error) {
+            Some(Errno::NAMETOOLONG) => Refusal::TooLong,
+            Some(Errno::ILSEQ) => Refusal::InvalidName,
+            _ => return Err(Error::file(path)(error)),
+        };
+        self.refuse(id, reason);
+        Ok(None)
+    }
+
+    /// Writes all files, and reads the unknown targets of links.
+    fn write_files(&mut self, control: &Control) -> Result<(), Error> {
+        let archive = self.archive;
+        let links = self.symlinks.iter().map(|(id, _)| *id);
+        let unknown_links = links.filter(|id| archive.entry(*id).link_target.is_none());
+        let ids: Vec<EntryId> = self.targets.keys().copied().chain(unknown_links).collect();
+        let by_record: HashMap<usize, EntryId> = ids
+            .iter()
+            .filter_map(|id| Some((archive.entry(*id).record?, *id)))
+            .collect();
+        let known_size = ids.iter().filter_map(|id| archive.entry(*id).size);
+        self.limit.check(known_size.fold(0, u64::saturating_add))?;
+
+        let (reader, mut meter) = archive.start(ids.iter().copied(), control);
+        let mut wanted = Wanted::new(by_record.keys().copied());
+        let mut buffer = vec![0; BUFFER_SIZE];
+        let mut link_targets = HashMap::new();
+        let password = self.options.password.as_deref();
+        archive.visit(
+            reader,
+            &mut wanted,
+            password,
+            control,
+            self.is_whole,
+            &mut |record, data| {
+                let id = by_record[&record];
+                meter.start_item(|| archive.entry_path(id))?;
+                match self.targets.remove(&id) {
+                    Some(paths) => self.write_file(id, paths, data, &mut buffer, &mut meter),
+                    None => read_target(data, control).map(|target| {
+                        link_targets.insert(id, target);
+                    }),
+                }
+                .map_err(|error| error.in_item(|| archive.entry_path(id)))?;
+                meter.finish_item();
+                Ok(Flow::Next)
+            },
+        )?;
+        check_found(&wanted)?;
+        meter.finish();
+        self.link_targets = link_targets;
+        Ok(())
+    }
+
+    fn write_file(
+        &mut self,
+        id: EntryId,
+        paths: Vec<(EntryId, PathBuf)>,
+        data: &mut Data<'_>,
+        buffer: &mut [u8],
+        meter: &mut Meter,
+    ) -> Result<(), Error> {
+        let mut written: Option<PathBuf> = None;
+        for (link, path) in paths {
+            if let Some(original) = &written {
+                let created = create_unique(&path, false, |path| fs::hard_link(original, path));
+                if !created.as_ref().is_err_and(is_unsupported) {
+                    if self.accept(link, &path, created)?.is_some() {
+                        self.files += 1;
+                    }
+                    continue;
+                }
+            }
+            let created = create_unique(&path, false, |path| {
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(OWNER_FILE_MODE)
+                    .open(path)
+            });
+            let Some((file, path)) = self.accept(link, &path, created)? else {
+                continue;
+            };
+            if let Some(original) = &written {
+                // The volume supports no hard links, so each name gets its own copy.
+                let mut source = File::open(original).map_err(Error::file(original))?;
+                let mut copy = |buffer: &mut [u8]| {
+                    // The meter counts the data in the archive only once.
+                    meter.advance(0)?;
+                    source.read(buffer).map_err(Error::file(original))
+                };
+                self.write_data(&file, &path, &mut copy, buffer)?;
+            } else {
+                let mut data = |buffer: &mut [u8]| {
+                    let count = data(buffer)?;
+                    meter.advance(count)?;
+                    Ok(count)
+                };
+                self.write_data(&file, &path, &mut data, buffer)?;
+                written = Some(path.clone());
+            }
+            self.set_attributes(&file, id, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
+                .map_err(Error::file(&path))?;
+            self.files += 1;
+        }
+        Ok(())
+    }
+
+    fn write_data(
+        &mut self,
+        mut file: &File,
+        path: &Path,
+        data: &mut Data<'_>,
+        buffer: &mut [u8],
+    ) -> Result<(), Error> {
+        loop {
+            let count = data(buffer)?;
+            if count == 0 {
+                return Ok(());
+            }
+            self.bytes += count as u64;
+            self.limit.check(self.bytes)?;
+            file.write_all(&buffer[..count])
+                .map_err(Error::file(path))?;
+        }
+    }
+
+    /// Creates the links, and removes the ones that lead outside.
+    fn write_links(&mut self, control: &Control) -> Result<(), Error> {
+        let mut links = Vec::new();
+        for (id, path) in std::mem::take(&mut self.symlinks) {
+            control.check()?;
+            let known = self.archive.entry(id).link_target.clone();
+            let target = match known {
+                Some(target) => target,
+                None => match self.link_targets.remove(&id) {
+                    Some(Some(target)) => target,
+                    Some(None) => {
+                        self.refuse(id, Refusal::TooLong);
+                        continue;
+                    }
+                    None => continue,
+                },
+            };
+            let created = create_unique(&path, false, |path| symlink(&target, path));
+            if let Some((_, path)) = self.accept(id, &path, created)? {
+                links.push((id, path, target));
+            }
+        }
+        // The check needs all links, because one link can lead through another.
+        let mut dangerous = Vec::new();
+        for (id, path, target) in &links {
+            control.check()?;
+            if !self.is_inside(path, target) {
+                dangerous.push((*id, path));
+            }
+        }
+        for (id, path) in &dangerous {
+            fs::remove_file(path).map_err(Error::file(path))?;
+            self.refuse(*id, Refusal::LinkOutside);
+        }
+        let removed: HashSet<&Path> = dangerous.iter().map(|(_, path)| path.as_path()).collect();
+        for paths in [&mut self.renamed, &mut self.tops] {
+            paths.retain(|path| !removed.contains(path.as_path()));
+        }
+        Ok(())
+    }
+
+    /// Returns whether a link on the disk leads to an extracted item.
+    fn is_inside(&self, link: &Path, target: &str) -> bool {
+        let parents = link.ancestors().skip(1);
+        let mut folder: Vec<_> = parents
+            .take_while(|folder| *folder != self.root)
+            .map(|folder| Some(folder.to_owned()))
+            .collect();
+        folder.reverse();
+        let end = resolve_link(folder, target, |folder, name| {
+            let path = folder.unwrap_or(&self.root).join(name);
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_symlink() => match fs::read_link(&path) {
+                    Ok(target) => Found::Link(target.to_string_lossy().into_owned()),
+                    Err(_) => Found::Nothing,
+                },
+                Ok(_) => Found::Item(path),
+                Err(_) => Found::Nothing,
+            }
+        });
+        // Other files of the user are next to the items without a wrapper.
+        end.is_some_and(|items| self.is_wrapped || items.first().is_some_and(Option::is_some))
+    }
+
+    /// Sets the attributes of the folders. New content would change the times, and
+    /// needs write access, so this step is the last one.
+    fn finish_folders(&self) -> Result<(), Error> {
+        for (id, path) in self.folders.iter().rev() {
+            File::open(path)
+                .and_then(|folder| {
+                    self.set_attributes(&folder, *id, DEFAULT_FOLDER_MODE, OWNER_FOLDER_MODE)
+                })
+                .map_err(Error::file(path))?;
+        }
+        if self.is_wrapped {
+            File::open(&self.root)
+                .and_then(|folder| set_quarantine(&folder, self.quarantine.as_deref()))
+                .map_err(Error::file(&self.root))?;
+        }
+        Ok(())
+    }
+
+    fn set_attributes(
+        &self,
+        file: &File,
+        id: EntryId,
+        default_mode: u32,
+        owner_mode: u32,
+    ) -> io::Result<()> {
+        let entry: &Entry = self.archive.entry(id);
+        set_quarantine(file, self.quarantine.as_deref())?;
+        if let Some(modified) = entry.modified {
+            let modified = SystemTime::try_from(modified).map_err(io::Error::other)?;
+            file.set_times(FileTimes::new().set_modified(modified))?;
+        }
+        let mode = entry.mode.map_or(default_mode, u32::from);
+        file.set_permissions(Permissions::from_mode(mode & MODE_MASK | owner_mode))
+    }
+}
+
+/// Reads the target of a link from the data of its record. Returns `None` if the target
+/// is too long.
+fn read_target(data: &mut Data<'_>, control: &Control) -> Result<Option<String>, Error> {
+    let mut target = Vec::new();
+    let mut buffer = [0; LONGEST_PATH + 1];
+    loop {
+        control.check()?;
+        let count = data(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        // A decoder can need the end of the data for the next record.
+        if target.len() <= LONGEST_PATH {
+            target.extend_from_slice(&buffer[..count]);
+        }
+    }
+    if target.len() > LONGEST_PATH {
+        return Ok(None);
+    }
+    String::from_utf8(target)
+        .map(Some)
+        .map_err(|_| Error::damaged("the target of the link is invalid"))
+}
+
+/// Returns the paths after the move of the items at the top. A skipped item has no
+/// new path.
+fn final_paths(paths: &[PathBuf], placed: &[(PathBuf, PathBuf)]) -> Vec<PathBuf> {
+    let placed: HashMap<&Path, &Path> = placed
+        .iter()
+        .map(|(old, new)| (old.as_path(), new.as_path()))
+        .collect();
+    let mut paths: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|path| {
+            let top = path.ancestors().find(|top| placed.contains_key(top))?;
+            let rest = path.strip_prefix(top).ok()?;
+            Some(placed[top].components().chain(rest.components()).collect())
+        })
+        .collect();
+    paths.sort_unstable();
+    paths
+}
+
+/// Reads the quarantine attribute of a file.
+fn quarantine(path: &Path) -> Option<Vec<u8>> {
+    let mut value = vec![0; LONGEST_QUARANTINE];
+    let length = rustix::fs::getxattr(path, QUARANTINE, &mut value[..]).ok()?;
+    value.truncate(length);
+    Some(value)
+}
+
+/// Returns whether the volume does not support a function.
+fn is_unsupported(error: &io::Error) -> bool {
+    matches!(
+        Errno::from_io_error(error),
+        Some(Errno::NOTSUP | Errno::OPNOTSUPP)
+    )
+}
+
+fn set_quarantine(file: &File, value: Option<&[u8]>) -> io::Result<()> {
+    if let Some(value) = value {
+        rustix::fs::fsetxattr(file, QUARANTINE, value, XattrFlags::empty())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A volume with 1 TB of free space.
+    const LARGE: Volume = Volume {
+        size: 1 << 40,
+        free: 1 << 40,
+    };
+
+    #[test]
+    fn the_limit_depends_on_the_archive() {
+        let limit = |allows| Limit::new(10 << 20, LARGE, allows);
+        let suspicious = |size| matches!(limit(false).check(size), Err(Error::SuspiciousSize));
+        assert!(!suspicious((10 << 20) * MAXIMUM_RATIO));
+        assert!(suspicious((10 << 20) * MAXIMUM_RATIO + 1));
+        assert!(limit(true).check(u64::MAX >> 30).is_ok());
+        // A small archive can contain many zeros.
+        let small = Limit::new(1000, LARGE, false);
+        assert!(small.check(HARMLESS_SIZE).is_ok());
+        assert!(small.check(HARMLESS_SIZE + 1).is_err());
+    }
+
+    #[test]
+    fn some_space_stays_free() {
+        let limit = |size, free| Limit::new(1 << 30, Volume { size, free }, false);
+        let large = limit(1 << 40, SPACE_RESERVE + 10);
+        assert!(large.check(10).is_ok());
+        let error = large.check(11).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::NotEnoughSpace { needed, available }
+                if needed == SPACE_RESERVE + 11 && available == SPACE_RESERVE + 10
+        ));
+        // The text never shows two equal numbers.
+        let text = error.to_string();
+        assert!(
+            text.contains("needs 269 MB, and 268 MB are available"),
+            "{text}"
+        );
+        // A small volume, such as an old USB flash drive, is usable.
+        let small = limit(40_000_000, 1_000_000);
+        assert!(small.check(600_000).is_ok());
+        assert!(small.check(600_001).is_err());
+        let full = limit(40_000_000, 0);
+        assert!(full.check(0).is_ok());
+        assert!(full.check(1).is_err());
+    }
+}

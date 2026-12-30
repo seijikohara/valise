@@ -1,0 +1,30 @@
+[package]
+name = "valise"
+description = "Creates and extracts archives, and shows their content before the extraction"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+env_logger.workspace = true
+futures-channel.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+jiff.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+valise_core.workspace = true
+valise_macos.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+encoding_rs.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

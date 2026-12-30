@@ -1,0 +1,175 @@
+<div align="center">
+
+<img src="docs/images/icon.png" alt="" width="112">
+
+# Valise
+
+**See what is in an archive before you unpack it, and pack archives that open well on other computers**
+
+[![CI](https://github.com/seijikohara/valise/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/seijikohara/valise/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/seijikohara/valise?label=release)](https://github.com/seijikohara/valise/releases/latest)
+[![macOS 14 or later](https://img.shields.io/badge/macOS-14_or_later-blue)](#install)
+[![License](https://img.shields.io/github/license/seijikohara/valise)](LICENSE)
+
+[Install](#install) | [User guide](docs/guide.md) | [Contribute](CONTRIBUTING.md)
+
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/content-dark.png">
+  <img src="docs/images/content-light.png" alt="The archive “Trip to Kyoto.zip” with a colored band for the sizes of its items, a list of its files, and a preview of the selected picture">
+</picture>
+
+Valise opens, extracts, and creates archives on Macs with Apple silicon.
+It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the window on the GPU.
+A valise is a small travel bag, and the band in the window shows how much space each thing in it takes.
+
+- **Look first:** Read the list, the sizes, and a preview of pictures and text before you extract anything. Then extract only the files that you need.
+- **Repair garbled names:** Some archives do not tell the encoding of their names. Valise shows the real names in each encoding, and you select the correct ones.
+- **Pack for the recipient:** Valise leaves out the metadata of the Mac. It also warns you about names that do not work on Windows.
+- **Extract safely:** Valise refuses paths and links that lead out of the folder. It asks before it extracts content that is much larger than the archive.
+- **Many formats:** Read ZIP, 7z, RAR, tar, LZH, CAB, ISO, and more. Create ZIP, 7z, tar.gz, tar.xz, and tar.zst.
+- **Passwords and parts:** Create encrypted ZIP and 7z archives, and split an archive into parts.
+
+The user guide lists [all formats](docs/guide.md#formats).
+
+## Install
+
+You need a Mac with Apple silicon and macOS 14 or later.
+Valise does not support Macs with an Intel processor.
+Development and tests use macOS 26. Earlier versions are untested.
+
+### Install with Homebrew
+
+1. Run this command:
+
+   ```sh
+   brew install --cask seijikohara/tap/valise
+   ```
+
+2. [Approve the app](#approve-the-app).
+
+To update the app, run `brew upgrade --cask valise`.
+The cask contains a new release within one day.
+
+To remove the app, run `brew uninstall --cask valise`.
+If Valise opens your archives by default, first turn off its switches in the settings, in the section **File types**.
+
+For the nightly build, use the cask `seijikohara/tap/valise@nightly` instead.
+It contains the latest commit of the `develop` branch.
+A nightly build has no version for Homebrew, so `brew upgrade` skips it unless you name the cask.
+You can install only one of the two casks.
+
+### Install without Homebrew
+
+1. Download one of these builds:
+
+   | Build | Content | Download |
+   | --- | --- | --- |
+   | Release | The latest release, from the `main` branch | [`Valise-arm64.zip`](https://github.com/seijikohara/valise/releases/latest/download/Valise-arm64.zip) |
+   | Nightly | The latest commit of the `develop` branch | [`Valise-nightly-arm64.zip`](https://github.com/seijikohara/valise/releases/download/nightly/Valise-nightly-arm64.zip) |
+
+2. Open the archive, and move **Valise** to the **Applications** folder.
+3. [Approve the app](#approve-the-app).
+
+To update the app, repeat these steps. Valise does not update itself.
+
+### Approve the app
+
+Apple has not notarized Valise, so macOS blocks the first start.
+Notarization needs a paid Apple Developer account, which this project does not have.
+Approve the app only if you trust this repository:
+
+1. Open **Valise**. In the warning, select **Done**, not **Move to Trash**.
+2. Open **System Settings**, and select **Privacy & Security**.
+3. Scroll down to **Security**, and select **Open Anyway** next to the message about Valise. The button disappears about one hour after step 1.
+4. Enter your login password.
+
+macOS asks again after each update, because it cannot recognize two builds as the same app.
+[Apple describes these steps](https://support.apple.com/en-us/102445) in more detail.
+
+### Verify the download
+
+GitHub signs a record of the origin of each build.
+To make sure that this repository produced your download, run this command before you open the archive:
+
+```sh
+gh attestation verify Valise-arm64.zip --repo seijikohara/valise
+```
+
+For the nightly build, use the name of its archive.
+If the command reports an error, delete the archive and download it again.
+
+## First steps
+
+| Goal | Action |
+| --- | --- |
+| See the content of an archive | Drop the archive on the window, or press <kbd>⌘O</kbd> |
+| See a file before you extract it | Select the file, and look at the details on the right |
+| Extract some files | Select them, and click **Extract** |
+| Extract everything | Press <kbd>⌘E</kbd> while nothing is selected |
+| Extract to another folder | Press <kbd>⇧⌘E</kbd>, and select the folder |
+| Correct garbled names | Click **Names**, and select the line with the correct names |
+| Create an archive | Drop files on the first window, or press <kbd>⌘N</kbd> |
+| Open archives with Valise by default | Press <kbd>⌘,</kbd>, and select **File types** |
+| Find a command or a recent archive | Press <kbd>⌘K</kbd> |
+
+The [user guide](docs/guide.md) explains all functions, all settings, and all keyboard shortcuts.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/encoding-dark.png">
+  <img src="docs/images/encoding-light.png" alt="The question “Which names are correct?” with three names of the archive in each encoding. Only the line Japanese (Shift_JIS) shows readable names.">
+</picture>
+
+## Privacy
+
+Valise contains no account, no telemetry, and no search for updates. It opens no network connection itself.
+
+- **Links:** The command **Valise on GitHub** and the buttons **Website** and **License** open this repository in your browser.
+- **Passwords:** Valise never saves a password. It forgets the password when you close the window.
+- **Recent archives:** Valise stores the paths of up to 20 archives on your Mac. The list is in `~/Library/Preferences/io.github.seijikohara.valise.plist`, together with the settings.
+- **Running operations:** `~/Library/Application Support/Valise` contains the path of the temporary folder of a running operation. After a crash, Valise uses it to move the replaced items back.
+
+The user guide lists [everything that Valise stores](docs/guide.md#what-valise-stores).
+
+## Performance
+
+| Measurement | Value |
+| --- | --- |
+| Memory with an open archive | 26 MB |
+| CPU time in 10 minutes without use | 0.01 seconds |
+| Size of the app | 29 MB |
+
+The values come from a release build on December 31, 2026. These conditions apply:
+
+- **Mac:** Apple M2 Pro with 32 GB of memory and macOS 26.7.5.
+- **Memory:** The physical footprint that the command `footprint` reports.
+- **Archive:** A ZIP archive with 1,000 files. The display slept during the measurement.
+
+## Limits
+
+- **RAR:** Valise cannot create RAR archives, and it cannot open RAR archives with a password.
+- **No changes inside an archive:** You cannot add, rename, or remove files in an existing archive. Extract the files, and create a new archive.
+- **ZIP with a password:** Valise uses AES-256. The Finder and the Windows Explorer cannot open such an archive.
+- **Hidden names:** Only a 7z archive can hide the names of its files. A ZIP archive with a password shows them, and the targets of its links.
+- **Previews:** Valise shows pictures (PNG, JPEG, GIF, WebP, and SVG) and text. It reads up to 8 MiB of a file, and shows up to 1 MiB of text. A GIF shows only its first picture.
+- **Split archives:** Valise joins only the [naming schemes in the user guide](docs/guide.md#split-archives). It does not join, for example, a set of CAB files.
+- **Metadata:** A new archive does not contain Finder tags, extended attributes, and access control lists. Valise does not restore them either.
+- **Replaced items:** An extraction replaces an item only if the item can move to the Trash. Some volumes, such as network volumes, have no Trash.
+- **Replaced archives:** A new archive replaces an existing one at once. The existing archive does not move to the Trash.
+- **Functions without a test by hand:** Only automated tests cover the drag to the Finder, the services, and the change of the default apps.
+- **Text size:** You cannot change the size of the text.
+- **Languages:** The app is available only in English.
+
+## Prior art
+
+| Project | Idea |
+| --- | --- |
+| [The Unarchiver](https://theunarchiver.com) | One app that opens many formats and detects the encoding of the names |
+
+Valise is an independent project. It contains no code from this product.
+
+## License
+
+Valise uses the [MIT license](LICENSE).
+The app bundle contains the licenses of all dependencies in `Contents/Resources/ThirdPartyLicenses.txt`.
