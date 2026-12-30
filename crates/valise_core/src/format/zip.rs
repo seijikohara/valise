@@ -1,0 +1,415 @@
+//! Reads ZIP archives.
+
+use std::{
+    io::{BufReader, Read, Seek, SeekFrom},
+    sync::Arc,
+};
+
+use jiff::{Timestamp, civil, tz::TimeZone};
+use valise_libarchive::Seekable;
+use zip::{
+    ZipArchive,
+    read::{ZipArchiveMetadata, ZipReadOptions},
+    result::ZipError,
+};
+
+use super::{
+    Data, Decoder, Flow, LONGEST_TEXT, Listing, RecordList, Request, TYPE_FILE, TYPE_FOLDER,
+    TYPE_MASK, TYPE_SYMLINK, Wanted, permissions, windows_time,
+    zip_volumes::{JoinedDirectory, extra_fields, read_u16, read_u32, read_u64},
+};
+use crate::{
+    Control, Error,
+    tree::{RawName, Record, RecordKind},
+    volumes::{VolumeReader, Volumes},
+};
+
+/// The size of the buffer between the file and the decoder.
+const BUFFER_SIZE: usize = 128 * 1024;
+/// The length of a record without its texts.
+const RECORD_LENGTH: usize = 46;
+
+/// The bits of the general purpose flags.
+const FLAG_ENCRYPTED: u16 = 1;
+const FLAG_STRONG_ENCRYPTION: u16 = 1 << 6;
+const FLAG_UNICODE: u16 = 1 << 11;
+/// The systems that store a Unix mode: Unix and macOS.
+const UNIX_SYSTEMS: [u8; 2] = [3, 19];
+/// The systems with "\" as the separator: MS-DOS, NTFS, and VFAT.
+const WINDOWS_SYSTEMS: [u8; 3] = [0, 10, 14];
+/// The bit for a folder in the attributes of MS-DOS.
+const ATTRIBUTE_FOLDER: u32 = 0x10;
+/// The method number that replaces the real one in an entry with AES.
+const METHOD_AES: u16 = 99;
+
+/// The types of the extra fields.
+const FIELD_NTFS: u16 = 0x000a;
+const FIELD_TIME: u16 = 0x5455;
+const FIELD_UNICODE_PATH: u16 = 0x7075;
+
+type ZipReader = BufReader<Box<dyn Seekable>>;
+
+#[derive(Debug)]
+struct ZipDecoder {
+    metadata: Arc<ZipArchiveMetadata>,
+    /// The rewritten directory of a split archive.
+    joined: Option<JoinedDirectory>,
+    /// Whether each record has the old encryption. It cannot detect every wrong
+    /// password, so invalid data is a sign for one.
+    has_weak_encryption: Vec<bool>,
+    /// Whether a record has the encryption of PKZIP with certificates. No free
+    /// program supports it.
+    has_strong_encryption: bool,
+}
+
+fn open(reader: VolumeReader, joined: Option<&JoinedDirectory>) -> ZipReader {
+    let reader: Box<dyn Seekable> = match joined {
+        Some(joined) => Box::new(joined.attach(reader)),
+        None => Box::new(reader),
+    };
+    BufReader::with_capacity(BUFFER_SIZE, reader)
+}
+
+pub(super) fn list(
+    volumes: &Volumes,
+    mut reader: VolumeReader,
+    control: &Control,
+) -> Result<Listing, Error> {
+    let read_error = |error| volumes.read_error(control, error);
+    let joined = volumes
+        .is_split_zip
+        .then(|| JoinedDirectory::read(&mut reader, &volumes.starts()))
+        .transpose()
+        .map_err(read_error)?;
+    let to_error = |error| to_error(volumes, control, error);
+    let mut archive = ZipArchive::new(open(reader, joined.as_ref())).map_err(to_error)?;
+    let metadata = archive.metadata();
+    let directory_start = archive.central_directory_start();
+
+    let mut reader = open(volumes.reader(control), joined.as_ref());
+    reader
+        .seek(SeekFrom::Start(directory_start))
+        .map_err(read_error)?;
+    let mut directory = Vec::new();
+    reader.read_to_end(&mut directory).map_err(read_error)?;
+
+    let mut list = RecordList::new();
+    let mut has_weak_encryption = Vec::with_capacity(metadata.len());
+    let mut has_strong_encryption = false;
+    for index in 0..metadata.len() {
+        control.check()?;
+        let entry = metadata.entry(index).map_err(to_error)?;
+        // The crate does not return the extra fields without a read of the entry.
+        let raw = usize::try_from(entry.central_header_start() - directory_start)
+            .ok()
+            .and_then(|offset| RawRecord::read(&directory, offset))
+            .ok_or_else(|| Error::damaged("the list of the content is invalid"))?;
+        let mut record = raw.to_record();
+        record.size = Some(entry.size());
+        record.compressed_size = Some(entry.compressed_size());
+        if matches!(record.kind, RecordKind::Symlink(_)) && !record.is_encrypted {
+            let mut target = Vec::new();
+            let result = archive
+                .by_index(index)
+                .and_then(|file| Ok(file.take(LONGEST_TEXT as u64).read_to_end(&mut target)?));
+            if result.is_ok() {
+                record.kind = RecordKind::Symlink(Some(raw.text(target)));
+            }
+        }
+        has_weak_encryption.push(record.is_encrypted && raw.method != METHOD_AES);
+        has_strong_encryption |= raw.flags & FLAG_STRONG_ENCRYPTION != 0;
+        list.push(record)?;
+    }
+    Ok(Listing {
+        records: list.records,
+        format: "ZIP".to_owned(),
+        damage: None,
+        decoder: Box::new(ZipDecoder {
+            metadata,
+            joined,
+            has_weak_encryption,
+            has_strong_encryption,
+        }),
+    })
+}
+
+impl Decoder for ZipDecoder {
+    fn supports_encryption(&self) -> bool {
+        !self.has_strong_encryption
+    }
+
+    fn visit(
+        &self,
+        request: Request<'_>,
+        wanted: &mut Wanted,
+        each: &mut dyn FnMut(usize, &mut Data<'_>) -> Result<Flow, Error>,
+    ) -> Result<(), Error> {
+        let Request {
+            volumes, control, ..
+        } = request;
+        let mut reader = open(request.reader, self.joined.as_ref());
+        let indices: Vec<usize> = wanted.iter().collect();
+        for index in indices {
+            wanted.take(index);
+            let options = ZipReadOptions::new().password(request.password.map(str::as_bytes));
+            let file = self
+                .metadata
+                .entry(index)
+                .and_then(|entry| entry.with_reader(&mut reader, options));
+            let flow = match file {
+                Ok(mut file) => each(index, &mut |buffer| {
+                    file.read(buffer).map_err(|error| {
+                        let is_invalid = error.raw_os_error().is_none() && !control.is_canceled();
+                        if is_invalid && self.has_weak_encryption[index] {
+                            Error::WrongPassword
+                        } else {
+                            volumes.read_error(control, error)
+                        }
+                    })
+                })?,
+                Err(error) => {
+                    let mut error = Some(to_error(volumes, control, error));
+                    // The function reads once, and gets the reason.
+                    each(index, &mut |_| match error.take() {
+                        Some(error) => Err(error),
+                        None => Ok(0),
+                    })?
+                }
+            };
+            if flow == Flow::Stop {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn to_error(volumes: &Volumes, control: &Control, error: ZipError) -> Error {
+    match error {
+        ZipError::Io(error) => volumes.read_error(control, error),
+        ZipError::InvalidPassword => Error::WrongPassword,
+        ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED) => Error::PasswordRequired,
+        ZipError::UnsupportedArchive(reason) => {
+            Error::Unsupported(format!("Valise cannot read this ZIP archive: {reason}"))
+        }
+        ZipError::CompressionMethodNotSupported(method) => Error::Unsupported(format!(
+            "Valise does not support the compression method {method} of this ZIP archive"
+        )),
+        ZipError::InvalidArchive(reason) => Error::damaged(reason),
+        error => Error::damaged(error.to_string()),
+    }
+}
+
+/// A record of the central directory.
+struct RawRecord<'a> {
+    system: u8,
+    flags: u16,
+    method: u16,
+    time: u16,
+    date: u16,
+    attributes: u32,
+    name: &'a [u8],
+    extra: &'a [u8],
+}
+
+impl<'a> RawRecord<'a> {
+    fn read(directory: &'a [u8], offset: usize) -> Option<Self> {
+        let data = directory.get(offset..)?;
+        let name_length = usize::from(read_u16(data, 28)?);
+        let extra_start = RECORD_LENGTH + name_length;
+        let extra_length = usize::from(read_u16(data, 30)?);
+        Some(Self {
+            system: *data.get(5)?,
+            flags: read_u16(data, 8)?,
+            method: read_u16(data, 10)?,
+            time: read_u16(data, 12)?,
+            date: read_u16(data, 14)?,
+            attributes: read_u32(data, 38)?,
+            name: data.get(RECORD_LENGTH..extra_start)?,
+            extra: data.get(extra_start..extra_start + extra_length)?,
+        })
+    }
+
+    fn field(&self, kind: u16) -> Option<&'a [u8]> {
+        extra_fields(self.extra).find_map(|(other, content)| (other == kind).then_some(content))
+    }
+
+    /// Returns a record without the sizes and without the target of a link.
+    fn to_record(&self) -> Record {
+        let mode = (UNIX_SYSTEMS.contains(&self.system))
+            .then_some(self.attributes >> 16)
+            .filter(|mode| *mode != 0);
+        let is_folder = self.attributes & ATTRIBUTE_FOLDER != 0 || self.name.ends_with(b"/");
+        let kind = match mode.map(|mode| mode & TYPE_MASK) {
+            _ if is_folder => RecordKind::Folder,
+            None | Some(0 | TYPE_FILE) => RecordKind::File,
+            Some(TYPE_FOLDER) => RecordKind::Folder,
+            Some(TYPE_SYMLINK) => RecordKind::Symlink(None),
+            Some(_) => RecordKind::Special,
+        };
+        Record {
+            name: self
+                .unicode_path()
+                .unwrap_or_else(|| self.text(self.name.to_vec())),
+            kind,
+            size: None,
+            compressed_size: None,
+            modified: self.modified(),
+            mode: mode.map(permissions),
+            is_encrypted: self.flags & FLAG_ENCRYPTED != 0,
+            is_from_windows: WINDOWS_SYSTEMS.contains(&self.system),
+        }
+    }
+
+    /// Returns a text in the encoding that the record declares.
+    fn text(&self, text: Vec<u8>) -> RawName {
+        if self.flags & FLAG_UNICODE == 0 {
+            return RawName::Bytes(text);
+        }
+        String::from_utf8(text)
+            .map_or_else(|error| RawName::Bytes(error.into_bytes()), RawName::Unicode)
+    }
+
+    /// Reads the field with a Unicode copy of the name. The field is only valid for
+    /// the name that it was made for.
+    fn unicode_path(&self) -> Option<RawName> {
+        let field = self.field(FIELD_UNICODE_PATH)?;
+        let is_current = field.first() == Some(&1) && read_u32(field, 1)? == crc32(self.name);
+        let name = String::from_utf8(field.get(5..)?.to_vec()).ok()?;
+        (is_current && !name.is_empty()).then_some(RawName::Unicode(name))
+    }
+
+    /// Returns the most exact time of the record.
+    fn modified(&self) -> Option<Timestamp> {
+        let unix = || {
+            let field = self.field(FIELD_TIME)?;
+            let has_time = field.first()? & 1 != 0;
+            let seconds = read_u32(field, 1)?.cast_signed();
+            has_time.then(|| Timestamp::from_second(seconds.into()).ok())?
+        };
+        let windows = || {
+            let field = self.field(FIELD_NTFS)?;
+            // The field starts with four unused bytes. The attribute 1 has the times.
+            let (_, times) = extra_fields(field.get(4..)?).find(|(kind, _)| *kind == 1)?;
+            windows_time(read_u64(times, 0)?)
+        };
+        unix()
+            .or_else(windows)
+            .or_else(|| dos_time(self.date, self.time))
+    }
+}
+
+/// Converts the time of MS-DOS, which has no time zone. The sender probably lives
+/// in the same zone as the user.
+fn dos_time(date: u16, time: u16) -> Option<Timestamp> {
+    let bits = |value: u16, shift: u32, count: u32| {
+        i8::try_from((value >> shift) & ((1 << count) - 1)).expect("at most six bits")
+    };
+    let year = 1980 + i16::try_from(date >> 9).expect("seven bits");
+    let time = civil::DateTime::new(
+        year,
+        bits(date, 5, 4),
+        bits(date, 0, 5),
+        bits(time, 11, 5),
+        bits(time, 5, 6),
+        // The unit is two seconds.
+        (bits(time, 0, 5) * 2).min(59),
+        0,
+    );
+    TimeZone::system().to_timestamp(time.ok()?).ok()
+}
+
+/// Returns the checksum that ZIP uses.
+fn crc32(data: &[u8]) -> u32 {
+    !data.iter().fold(u32::MAX, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg())
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw<'a>(name: &'a [u8], extra: &'a [u8]) -> RawRecord<'a> {
+        RawRecord {
+            system: 0,
+            flags: 0,
+            method: 0,
+            time: 0,
+            date: 0,
+            attributes: 0,
+            name,
+            extra,
+        }
+    }
+
+    #[test]
+    fn calculates_the_checksum() {
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        assert_eq!(crc32(b""), 0);
+    }
+
+    #[test]
+    fn prefers_the_unicode_field() {
+        let mut extra = vec![0x75, 0x70, 8, 0, 1];
+        extra.extend_from_slice(&crc32(b"\x8e\x91").to_le_bytes());
+        extra.extend_from_slice("資".as_bytes());
+        let name = |name| raw(name, &extra).to_record().name;
+        assert_eq!(name(b"\x8e\x91"), RawName::Unicode("資".to_owned()));
+        // Another program renamed the entry, and did not know the field.
+        assert_eq!(name(b"new"), RawName::Bytes(b"new".to_vec()));
+    }
+
+    #[test]
+    fn the_flag_declares_unicode() {
+        let record = |name| RawRecord {
+            flags: FLAG_UNICODE,
+            ..raw(name, &[])
+        };
+        let name = record("資".as_bytes()).to_record().name;
+        assert_eq!(name, RawName::Unicode("資".to_owned()));
+        // Some programs set the flag for other encodings.
+        let name = record(b"\x8e\x91").to_record().name;
+        assert_eq!(name, RawName::Bytes(b"\x8e\x91".to_vec()));
+    }
+
+    #[test]
+    fn reads_the_times() {
+        let time = |extra: &[u8]| raw(b"a", extra).modified();
+        let mut unix = vec![0x55, 0x54, 5, 0, 1];
+        unix.extend_from_slice(&1_700_000_000_u32.to_le_bytes());
+        let expected = Timestamp::from_second(1_700_000_000).unwrap();
+        assert_eq!(time(&unix), Some(expected));
+
+        let mut windows = vec![0x0a, 0, 32, 0, 0, 0, 0, 0, 1, 0, 24, 0];
+        windows.extend_from_slice(&133_444_736_000_000_000_u64.to_le_bytes());
+        windows.extend_from_slice(&[0; 16]);
+        assert_eq!(time(&windows), Some(expected));
+
+        // The month 0 does not exist.
+        assert_eq!(time(&[]), None);
+        let noon = dos_time((44 << 9) | (5 << 5) | 6, (12 << 11) | (30 << 5) | 5).unwrap();
+        let noon = TimeZone::system().to_datetime(noon);
+        assert_eq!(noon, civil::date(2024, 5, 6).at(12, 30, 10, 0));
+    }
+
+    #[test]
+    fn only_unix_has_a_mode() {
+        let record = |system, attributes| {
+            RawRecord {
+                system,
+                attributes,
+                ..raw(b"a", &[])
+            }
+            .to_record()
+        };
+        assert_eq!(record(3, 0o100_755 << 16).mode, Some(0o755));
+        assert_eq!(record(3, 0o104_755 << 16).mode, Some(0o755));
+        assert_eq!(record(0, 0o100_755 << 16).mode, None);
+        assert_eq!(record(0, ATTRIBUTE_FOLDER).kind, RecordKind::Folder);
+        assert_eq!(record(3, 0o120_777 << 16).kind, RecordKind::Symlink(None));
+        assert_eq!(record(3, 0o010_644 << 16).kind, RecordKind::Special);
+    }
+}

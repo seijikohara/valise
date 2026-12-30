@@ -1,0 +1,30 @@
+[package]
+name = "valise_core"
+description = "Reads, extracts, and creates archives"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chardetng.workspace = true
+encoding_rs.workspace = true
+flate2.workspace = true
+jiff.workspace = true
+log.workspace = true
+lz4_flex.workspace = true
+lzma-rust2.workspace = true
+rustix.workspace = true
+serde.workspace = true
+sevenz-rust2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+valise_libarchive.workspace = true
+zip.workspace = true
+zstd.workspace = true

@@ -1,0 +1,173 @@
+//! Tests with the whole window for a new archive.
+
+use std::fs;
+
+use gpui_kit::TestAppContext;
+use tempfile::TempDir;
+use valise_core::CreateFormat;
+
+use super::*;
+use crate::{
+    settings::Values,
+    testing::{TestWindow, folder, open, write},
+};
+
+fn open_items(
+    names: &[&str],
+    values: Values,
+    cx: &mut TestAppContext,
+) -> (TempDir, TestWindow<CompressView>) {
+    let folder = folder();
+    for name in names {
+        write(&folder.path().join(name), name.repeat(200).as_bytes());
+    }
+    let items = vec![folder.path().join("trip")];
+    let window = TestWindow::open(values, cx, |window, cx| {
+        CompressView::new(items, window, cx)
+    });
+    (folder, window)
+}
+
+/// Returns the paths of all files in an archive.
+fn files(archive: &std::path::Path) -> Vec<String> {
+    let archive = open(archive);
+    let ids = archive
+        .ids()
+        .filter(|id| archive.entry(*id).children.is_empty());
+    let mut paths: Vec<String> = ids.map(|id| archive.entry_path(id)).collect();
+    paths.sort();
+    paths
+}
+
+const ITEMS: &[&str] = &["trip/plan.txt", "trip/.DS_Store", "trip/.git/HEAD"];
+
+#[gpui_kit::test]
+fn return_creates_the_archive(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    window.read(|view, _| {
+        let survey = view.survey.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!((survey.files, survey.excluded), (2, 1));
+    });
+    window.press("enter");
+    let path = folder.path().join("trip.zip");
+    assert_eq!(files(&path), ["trip/.git/HEAD", "trip/plan.txt"]);
+    window.click("show-in-finder");
+    assert_eq!(*window.desktop.revealed.borrow(), [path]);
+}
+
+#[gpui_kit::test]
+fn the_choices_change_the_archive(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    window.click(("format", 1_usize));
+    window.click("omit-developer-files");
+    window.click("protect");
+    window.input("right");
+    assert!(window.read(|view, _| view.form.problem().is_some()));
+    window.press("tab");
+    window.input("right");
+    assert_eq!(window.read(|view, _| view.form.problem()), None);
+    window.click("create");
+    let path = folder.path().join("trip.7z");
+    assert_eq!(files(&path), ["trip/plan.txt"]);
+    assert!(open(&path).is_encrypted());
+}
+
+#[gpui_kit::test]
+fn an_existing_archive_is_a_question(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    let path = folder.path().join("trip.zip");
+    fs::write(&path, "old").unwrap();
+    window.click("create");
+    assert!(window.has_dialog());
+    window.click("cancel");
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    window.click("create");
+    window.click("confirm");
+    assert_eq!(files(&path).len(), 2);
+}
+
+#[gpui_kit::test]
+fn the_permission_to_replace_belongs_to_one_file(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    let path = folder.path().join("trip.zip");
+    let other = folder.path().join("other");
+    for path in [&path, &other.join("trip.zip")] {
+        write(path, b"old");
+    }
+    // The panel for the folder does not block the window.
+    window.click("select-folder");
+    window.click("create");
+    window
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![other.clone()]));
+    window.settle();
+    window.click("confirm");
+    assert!(window.has_dialog());
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(fs::read(other.join("trip.zip")).unwrap(), b"old");
+    window.click("confirm");
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(files(&other.join("trip.zip")).len(), 2);
+}
+
+#[gpui_kit::test]
+fn an_error_leaves_the_form_open(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    fs::rename(folder.path().join("trip"), folder.path().join("moved")).unwrap();
+    window.click("create");
+    window.read(|view, _| {
+        assert!(matches!(&view.state, State::Editing { error: Some(error) } if !error.is_empty()));
+    });
+}
+
+#[gpui_kit::test]
+fn the_list_of_items_changes(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    window.click(("remove", 0_usize));
+    window.read(|view, _| {
+        assert!(view.form.items.is_empty() && view.survey.is_none());
+    });
+    let view = window.view.clone();
+    let plan = folder.path().join("trip/plan.txt");
+    window.cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.receive(&[plan], window, cx));
+    });
+    window.settle();
+    window.read(|view, _| {
+        let survey = view.survey.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(survey.files, 1);
+    });
+}
+
+#[gpui_kit::test]
+fn the_settings_select_the_choices(cx: &mut TestAppContext) {
+    let values = Values {
+        format: CreateFormat::TarZst,
+        omits_mac_files: false,
+        omits_developer_files: true,
+        ..Values::default()
+    };
+    let (folder, mut window) = open_items(ITEMS, values, cx);
+    window.press("enter");
+    let path = folder.path().join("trip.tar.zst");
+    assert_eq!(files(&path), ["trip/.DS_Store", "trip/plan.txt"]);
+}
+
+#[gpui_kit::test]
+fn the_window_has_the_height_of_its_content(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    window.settle();
+    let height = |window: &mut TestWindow<CompressView>| {
+        window
+            .cx
+            .update(|window, _| f32::from(window.viewport_size().height))
+    };
+    let before = height(&mut window);
+    window.click("protect");
+    window.settle();
+    assert!(height(&mut window) > before);
+    window.click("protect");
+    window.click("create");
+    window.settle();
+    assert!(height(&mut window) < before);
+}

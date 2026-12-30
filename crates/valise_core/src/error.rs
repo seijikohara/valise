@@ -1,0 +1,177 @@
+//! The errors of this crate.
+
+use std::{io, path::PathBuf};
+
+/// Explains why a function of this crate failed. The text tells the user what
+/// happened, and what to do next.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The content of the file has no known format.
+    #[error("“{}” is not an archive that Valise can read", file_name(.0))]
+    NotAnArchive(PathBuf),
+    /// A part of a split archive does not exist.
+    #[error(
+        "“{}” is missing. Put all parts of the archive into the same folder, and try again",
+        file_name(.0)
+    )]
+    MissingPart(PathBuf),
+    /// The content is encrypted, and the caller passed no password.
+    #[error("The archive is encrypted. Enter the password")]
+    PasswordRequired,
+    /// The password does not match.
+    #[error("The password is wrong. Enter another password")]
+    WrongPassword,
+    /// The archive or the request needs a function that Valise does not contain.
+    #[error("{0}")]
+    Unsupported(String),
+    /// The content of the archive is invalid.
+    #[error(
+        "{} is damaged: {reason}. Get a new copy of the archive",
+        .item.as_ref().map_or_else(|| "The archive".to_owned(), |item| format!("“{item}”"))
+    )]
+    Damaged {
+        /// The path of the item in the archive. `None` means the archive itself.
+        item: Option<String>,
+        /// The explanation of the decoder.
+        reason: String,
+    },
+    /// Another program changed the file after [`crate::Archive::open`].
+    #[error("“{}” changed. Open the archive again", file_name(.0))]
+    Changed(PathBuf),
+    /// The archive has more items than Valise can show.
+    #[error(
+        "The archive contains more than {} items",
+        crate::tree::MAXIMUM_ENTRIES
+    )]
+    TooManyItems,
+    /// The names in the archive need more memory than Valise uses for them.
+    #[error(
+        "The archive contains more than {} MB of names",
+        crate::format::MAXIMUM_TEXT as u64 / MEGABYTE
+    )]
+    TooMuchText,
+    /// The content is much larger than the archive. A decompression bomb has this
+    /// property.
+    #[error(
+        "The content is more than {} times larger than the archive. The archive could be a trap \
+         that fills the disk. Extract it only if you trust its source",
+        crate::extract::MAXIMUM_RATIO
+    )]
+    SuspiciousSize,
+    /// The volume of the destination is too small.
+    #[error(
+        "The disk has too little free space. The operation needs {} MB, and {} MB are available. \
+         Delete some files, or select another folder",
+        needed.div_ceil(MEGABYTE),
+        available / MEGABYTE
+    )]
+    NotEnoughSpace {
+        /// The size of the content in bytes, together with the space that stays free.
+        needed: u64,
+        /// The free space in bytes.
+        available: u64,
+    },
+    /// The selection contains no item that Valise can extract.
+    #[error("There is nothing to extract")]
+    NothingToExtract,
+    /// There is no file for a new archive.
+    #[error("There is nothing to compress. All files are missing or excluded")]
+    NothingToCompress,
+    /// A file with the name of the new archive exists.
+    #[error("“{}” already exists. Select another name", file_name(.0))]
+    AlreadyExists(PathBuf),
+    /// The new archive would replace a file that is a part of its content. The file is
+    /// unchanged.
+    #[error(
+        "The new archive cannot replace “{}”, because this file is one of the files to \
+         compress. Select another name or another folder",
+        file_name(.0)
+    )]
+    ReplacesSource(PathBuf),
+    /// The archive itself, or a folder with the archive, has the name of a new item. The
+    /// item is unchanged.
+    #[error(
+        "Valise did not replace “{}”, because the item is or contains the archive. Extract the \
+         archive again, and select “Keep both” or another folder",
+        file_name(.0)
+    )]
+    ReplacesArchive(PathBuf),
+    /// An existing item did not move to the Trash, so the extraction did not replace
+    /// it.
+    #[error(
+        "Valise did not replace “{}”, because the item cannot move to the Trash: {} Extract the \
+         archive again, and select “Keep both”",
+        file_name(path),
+        sentence(reason)
+    )]
+    NotReplaced {
+        /// The existing item. It is unchanged.
+        path: PathBuf,
+        /// The explanation of the operating system.
+        reason: String,
+    },
+    /// The user canceled the operation.
+    #[error("The operation was canceled")]
+    Canceled,
+    /// The operating system rejected the access to a file.
+    #[error("“{}”: {source}", .path.display())]
+    File {
+        /// The file or the folder.
+        path: PathBuf,
+        /// The explanation of the operating system.
+        source: io::Error,
+    },
+}
+
+impl Error {
+    /// Creates a function for `map_err` that adds the path to an error.
+    pub(crate) fn file(path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Self {
+        move |source| Self::File {
+            path: path.into(),
+            source,
+        }
+    }
+
+    /// Creates an error about the content of the archive.
+    pub(crate) fn damaged(reason: impl Into<String>) -> Self {
+        Self::Damaged {
+            item: None,
+            reason: reason.into(),
+        }
+    }
+
+    /// Creates an error about an encryption that no decoder supports.
+    pub(crate) fn unsupported_encryption() -> Self {
+        Self::Unsupported(
+            "Valise does not support the encryption of this archive. Extract it with the program \
+             that created it"
+                .to_owned(),
+        )
+    }
+
+    /// Adds the path of the item to an error about the content.
+    pub(crate) fn in_item(self, path: impl FnOnce() -> String) -> Self {
+        match self {
+            Self::Damaged { item: None, reason } => Self::Damaged {
+                item: Some(path()),
+                reason,
+            },
+            error => error,
+        }
+    }
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Returns the text with a full stop at the end.
+fn sentence(text: &str) -> String {
+    format!("{}.", text.trim_end_matches(['.', '。']))
+}
+
+/// The unit of a size in the Finder, in bytes.
+const MEGABYTE: u64 = 1_000_000;

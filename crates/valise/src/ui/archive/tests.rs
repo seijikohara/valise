@@ -1,0 +1,485 @@
+//! Tests with the whole window of an archive.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use gpui_kit::{Modifiers, TestAppContext, test::TestWindowExt as _};
+use tempfile::TempDir;
+use valise_core::CreateOptions;
+
+use super::*;
+use crate::{
+    actions::SelectEncoding,
+    settings::Values,
+    testing::{TestWindow, archive_file, archive_file_with, fixture, folder},
+};
+
+const ITEMS: &[(&str, &[u8])] = &[
+    ("trip/photos/a.jpg", &[1; 600]),
+    ("trip/photos/b.jpg", &[2; 300]),
+    ("trip/plan.txt", b"Monday"),
+    ("trip/.DS_Store", b"x"),
+];
+
+fn open_file(path: PathBuf, cx: &mut TestAppContext) -> TestWindow<ArchiveView> {
+    TestWindow::open(Values::default(), cx, |window, cx| {
+        ArchiveView::new(path, window, cx)
+    })
+}
+
+fn open_items(cx: &mut TestAppContext) -> (TempDir, TestWindow<ArchiveView>) {
+    let folder = folder();
+    let archive = archive_file(folder.path(), "trip.zip", ITEMS);
+    (folder, open_file(archive, cx))
+}
+
+/// Opens an archive with the password "right".
+fn open_encrypted(cx: &mut TestAppContext) -> (TempDir, TestWindow<ArchiveView>) {
+    let folder = folder();
+    let options = CreateOptions {
+        password: Some("right".to_owned()),
+        ..CreateOptions::default()
+    };
+    let archive = archive_file_with(folder.path(), "trip.zip", ITEMS, options);
+    (folder, open_file(archive, cx))
+}
+
+impl TestWindow<ArchiveView> {
+    /// Returns the visible names. A star marks the selected ones.
+    fn rows(&self) -> Vec<String> {
+        self.read(|view, _| {
+            let listing = view.listing().unwrap();
+            let row = |row: &Row| {
+                let is_selected = view.list.selection.contains(&row.id);
+                let mark = if is_selected { "*" } else { "" };
+                format!("{}{mark}", listing.entry(row.id).name)
+            };
+            view.list.rows.iter().map(row).collect()
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn the_keyboard_moves_in_the_tree(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    assert_eq!(window.rows(), ["trip", "photos", "plan.txt"]);
+    window.press("down down right");
+    assert_eq!(
+        window.rows(),
+        ["trip", "photos*", "a.jpg", "b.jpg", "plan.txt"]
+    );
+    window.press("right shift-down");
+    assert_eq!(
+        window.rows(),
+        ["trip", "photos", "a.jpg*", "b.jpg*", "plan.txt"]
+    );
+    window.press("left left");
+    assert_eq!(window.rows(), ["trip", "photos*", "plan.txt"]);
+    window.press("cmd-a");
+    assert_eq!(window.rows(), ["trip*", "photos*", "plan.txt*"]);
+    // The folder contains the other items.
+    assert_eq!(window.read(|view, _| view.selected_tops().len()), 1);
+    window.press("escape shift-cmd-.");
+    assert_eq!(window.rows(), ["trip", ".DS_Store", "photos", "plan.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_search_shows_a_list(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.press("cmd-f");
+    window.input("JPG");
+    assert_eq!(window.rows(), ["a.jpg", "b.jpg"]);
+    window.press("enter");
+    assert_eq!(window.rows(), ["a.jpg*", "b.jpg"]);
+}
+
+#[gpui_kit::test]
+fn the_band_selects_items(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.click(("segment", 0_usize));
+    assert_eq!(window.rows(), ["trip", "photos*", "plan.txt"]);
+}
+
+#[gpui_kit::test]
+fn the_mouse_selects_and_opens(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    let id = |window: &TestWindow<ArchiveView>, row: usize| {
+        window.read(|view, _| ("item", view.list.rows[row].id.index()))
+    };
+    let (photos, plan) = (id(&window, 1), id(&window, 2));
+    window.click(photos);
+    window.cx.update(|window, cx| {
+        window.click_with_modifiers(plan, Modifiers::command(), cx);
+    });
+    assert_eq!(window.rows(), ["trip", "photos*", "plan.txt*"]);
+    window
+        .cx
+        .update(|window, cx| window.double_click(photos, cx));
+    assert_eq!(window.rows().len(), 5);
+}
+
+#[gpui_kit::test]
+fn return_extracts_everything(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.press("enter");
+    let plan = folder.path().join("trip/plan.txt");
+    assert_eq!(fs::read(plan).unwrap(), b"Monday");
+    assert!(!folder.path().join("trip/.DS_Store").exists());
+    assert!(!window.read(|view, _| view.is_busy()));
+    window.click("show-in-finder");
+    assert_eq!(
+        *window.desktop.revealed.borrow(),
+        [folder.path().join("trip")]
+    );
+}
+
+#[gpui_kit::test]
+fn the_button_extracts_the_selection(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.press("end");
+    window.click("extract");
+    assert!(folder.path().join("plan.txt").exists());
+    assert!(!folder.path().join("trip").exists());
+    // The second extraction finds the first one.
+    window.click("extract");
+    window.click("keep-both");
+    assert!(folder.path().join("plan 2.txt").exists());
+}
+
+#[gpui_kit::test]
+fn the_selected_folder_gets_the_items_of_the_earlier_list(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.press("end shift-cmd-e");
+    // The panel for the folder does not block the window.
+    let items = [&[("trip/a map.txt", &b"map"[..])], ITEMS].concat();
+    let options = CreateOptions {
+        replaces: true,
+        ..CreateOptions::default()
+    };
+    archive_file_with(folder.path(), "trip.zip", &items, options);
+    window.press("cmd-r");
+    let target = folder.path().join("target");
+    window
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![target.clone()]));
+    window.settle();
+    // Another item now has the identifier of the selected one.
+    let names = |folder: &Path| fs::read_dir(folder).map_or(0, |entries| entries.count());
+    assert_eq!(names(&target), 0);
+    // The user gets an explanation.
+    assert_eq!(window.notices(), 1);
+}
+
+#[gpui_kit::test]
+fn a_selected_folder_ends_the_question(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.press("end shift-cmd-e");
+    // A second extraction would end the first one.
+    assert!(window.read(|view, _| view.is_busy()));
+    window.cx.simulate_path_prompt_response(|_| None);
+    window.settle();
+    assert!(!window.read(|view, _| view.is_busy()));
+    window.press("shift-cmd-e");
+    let target = folder.path().join("target");
+    window
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![target.clone()]));
+    window.settle();
+    assert_eq!(fs::read(target.join("plan.txt")).unwrap(), b"Monday");
+}
+
+#[gpui_kit::test]
+fn a_password_opens_the_content(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_encrypted(cx);
+    window.press("cmd-e");
+    window.input("wrong");
+    window.press("enter");
+    assert!(!folder.path().join("trip").exists());
+    window.press("cmd-a");
+    window.input("right");
+    window.press("enter");
+    assert!(folder.path().join("trip").exists());
+    assert_eq!(
+        window.read(|view, _| view.password.clone()).as_deref(),
+        Some("right")
+    );
+}
+
+#[gpui_kit::test]
+fn encrypted_names_need_a_password(cx: &mut TestAppContext) {
+    let mut window = open_file(fixture("encrypted-names.7z"), cx);
+    assert!(window.read(|view, _| matches!(view.state, State::Locked { .. })));
+    window.input("wrong");
+    window.click("submit-password");
+    assert!(window.read(|view, _| view.listing().is_none()));
+    window.press("cmd-a");
+    window.input("12345678");
+    window.press("enter");
+    assert!(window.read(|view, _| view.listing().is_some()));
+}
+
+#[gpui_kit::test]
+fn a_reload_keeps_the_view(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.press("down down right down");
+    archive_file_with(
+        folder.path(),
+        "trip.zip",
+        &[ITEMS, &[("trip/map.pdf", b"map")]].concat(),
+        CreateOptions {
+            replaces: true,
+            ..CreateOptions::default()
+        },
+    );
+    window.press("cmd-r");
+    assert_eq!(
+        window.rows(),
+        ["trip", "map.pdf", "photos", "a.jpg*", "b.jpg", "plan.txt"]
+    );
+}
+
+#[gpui_kit::test]
+fn an_unknown_file_has_an_explanation(cx: &mut TestAppContext) {
+    let folder = folder();
+    let path = folder.path().join("a.zip");
+    fs::write(&path, "no archive").unwrap();
+    let window = open_file(path, cx);
+    window.read(|view, _| {
+        assert!(matches!(&view.state, State::Failed(error) if error.contains("a.zip")));
+    });
+}
+
+#[gpui_kit::test]
+fn the_details_show_the_selected_file(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.press("end");
+    window.read(|view, cx| {
+        assert!(view.details.text(cx).is_some_and(|text| text == "Monday"));
+    });
+    window.press("home");
+    window.read(|view, cx| assert!(view.details.text(cx).is_none()));
+    window.press("end alt-cmd-p");
+    window.read(|view, cx| {
+        assert!(view.details.text(cx).is_none());
+        assert!(Settings::get(cx).hides_details);
+    });
+    assert!(!window.has("details"));
+}
+
+#[gpui_kit::test]
+fn a_password_shows_the_preview(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_encrypted(cx);
+    window.press("end");
+    window.click("enter-password");
+    window.input("right");
+    window.press("enter");
+    window.read(|view, cx| {
+        assert!(view.details.text(cx).is_some_and(|text| text == "Monday"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_test_finds_a_damaged_file(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.press("cmd-t");
+    assert_eq!(window.notices(), 1);
+    let path = folder.path().join("trip.zip");
+    let mut data = fs::read(&path).unwrap();
+    let name = b"trip/photos/a.jpg";
+    let start = data.windows(name.len()).position(|part| part == name);
+    // The first bytes after the name and the extra data belong to the content.
+    let start = start.unwrap();
+    let extra = u16::from_le_bytes([data[start - 2], data[start - 1]]);
+    let content = start + name.len() + usize::from(extra);
+    data[content + 1] ^= 0xFF;
+    fs::write(&path, data).unwrap();
+    // The test never mixes two versions of the file.
+    window.press("cmd-t");
+    assert!(!window.has_dialog());
+    window.press("cmd-r cmd-t");
+    assert!(window.has_dialog());
+    assert!(!window.read(|view, _| view.is_busy()));
+}
+
+#[gpui_kit::test]
+fn a_test_asks_for_the_password(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_encrypted(cx);
+    window.press("cmd-t");
+    window.input("right");
+    window.press("enter");
+    assert_eq!(window.notices(), 1);
+}
+
+#[gpui_kit::test]
+fn the_names_change_with_the_encoding(cx: &mut TestAppContext) {
+    let folder = folder();
+    let path = folder.path().join("a.zip");
+    let (name, _, _) = encoding_rs::SHIFT_JIS.encode("京都旅行の写真の一覧.txt");
+    fs::write(&path, raw_zip(&name)).unwrap();
+    let mut window = open_file(path, cx);
+    assert_eq!(window.rows(), ["京都旅行の写真の一覧.txt"]);
+    window.press("down");
+    window
+        .cx
+        .update(|window, cx| window.dispatch_action(Box::new(SelectEncoding), cx));
+    window.settle();
+    window.click(("encoding", 6_usize));
+    let rows = window.rows();
+    assert!(
+        rows[0].ends_with(".txt*") && !rows[0].contains('京'),
+        "{rows:?}"
+    );
+    // The selection of the user survives a new reading.
+    window.press("cmd-r");
+    assert_eq!(window.rows(), rows);
+}
+
+#[gpui_kit::test]
+fn a_name_cannot_hide_its_extension(cx: &mut TestAppContext) {
+    let folder = folder();
+    let name = "photo\u{202E}gpj.exe\n";
+    let archive = archive_file(folder.path(), "a.zip", &[(name, b"x")]);
+    let mut window = open_file(archive, cx);
+    let label = |window: &mut TestWindow<ArchiveView>| {
+        let row = window.read(|view, _| ("item", view.list.rows[0].id.index()));
+        let label = window
+            .cx
+            .update(|window, _| window.find(row).label().map(ToString::to_string));
+        label.unwrap()
+    };
+    assert!(label(&mut window).starts_with("photo⇄gpj.exe␊, "));
+    // The disk gets the exact name.
+    window.press("cmd-e");
+    assert!(folder.path().join(name).exists());
+}
+
+// The background threads end in another order each time.
+#[gpui_kit::test(iterations = 20)]
+fn a_new_reading_replaces_the_work_of_an_encoding(cx: &mut TestAppContext) {
+    let folder = folder();
+    let path = folder.path().join("a.zip");
+    let write = |name: &str| {
+        let (name, _, _) = encoding_rs::SHIFT_JIS.encode(name);
+        fs::write(&path, raw_zip(&name)).unwrap();
+    };
+    write("a 京都.txt");
+    let mut window = open_file(path.clone(), cx);
+    let view = window.view.clone();
+    window.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_encoding(NameEncoding::Cp437, window, cx);
+            write("b 京都.txt");
+            view.reload(window, cx);
+        });
+    });
+    window.settle();
+    let rows = window.rows();
+    assert!(
+        rows[0].starts_with("b ") && !rows[0].contains('京'),
+        "{rows:?}"
+    );
+}
+
+impl TestWindow<ArchiveView> {
+    /// Drags a visible item out of the window.
+    fn drag_out(&mut self, name: &str) {
+        let id = self.read(|view, _| {
+            let listing = view.listing().unwrap();
+            let named = |id: &&EntryId| listing.entry(**id).name == name;
+            *view.list.order.iter().find(named).unwrap()
+        });
+        let row = ("item", id.index());
+        let start = self
+            .cx
+            .update(|window, _| window.find(row).bounds().center());
+        let (left, none) = (gpui_kit::MouseButton::Left, Modifiers::default());
+        self.cx.simulate_mouse_down(start, left, none);
+        for position in [
+            start + gpui_kit::point(px(20.), px(0.)),
+            gpui_kit::point(px(-20.), px(-20.)),
+        ] {
+            self.cx.simulate_mouse_move(position, left, none);
+        }
+        self.settle();
+    }
+
+    /// Answers the latest drag, as the Finder does after a drop. Returns the result, or
+    /// `None` if the user canceled the drop.
+    fn drop_file(&mut self, position: usize, target: &Path) -> Option<Result<(), String>> {
+        let (sender, mut result) = futures_channel::oneshot::channel();
+        let on_end = Box::new(move |result| drop(sender.send(result)));
+        let drag = self.desktop.drag.borrow();
+        let (_, on_drop) = drag.as_ref().unwrap();
+        on_drop(position, target.to_owned(), on_end);
+        drop(drag);
+        self.settle();
+        result.try_recv().ok().flatten()
+    }
+
+    fn dragged(&self) -> Vec<(String, bool)> {
+        let drag = self.desktop.drag.borrow();
+        let files = drag.iter().flat_map(|(files, _)| files);
+        files
+            .map(|file| (file.name.clone(), file.is_folder))
+            .collect()
+    }
+}
+
+#[gpui_kit::test]
+fn the_finder_gets_the_dragged_items(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    // The item below the pointer is outside the selection, so the drag replaces it.
+    window.press("down down");
+    window.drag_out("plan.txt");
+    assert_eq!(window.rows(), ["trip", "photos", "plan.txt*"]);
+    assert_eq!(window.dragged(), [("plan.txt".to_owned(), false)]);
+    window.press("shift-up");
+    window.drag_out("photos");
+    let both = [("photos".to_owned(), true), ("plan.txt".to_owned(), false)];
+    assert_eq!(window.dragged(), both);
+    // Nothing exists before the drop. The other app selects the names.
+    let target = |name: &str| folder.path().join(name);
+    assert!(!target("photos").exists());
+    assert_eq!(window.drop_file(0, &target("photos")), Some(Ok(())));
+    assert_eq!(window.drop_file(1, &target("plan 2.txt")), Some(Ok(())));
+    assert_eq!(fs::read(target("photos/b.jpg")).unwrap().len(), 300);
+    assert_eq!(fs::read(target("plan 2.txt")).unwrap(), b"Monday");
+    assert!(!target("plan.txt").exists());
+    // A problem has an explanation in the window and in the other app.
+    let result = window.drop_file(1, &target("trip.zip/plan.txt"));
+    assert!(result.is_some_and(|result| result.is_err()));
+    assert_eq!(window.notices(), 1);
+}
+
+#[gpui_kit::test]
+fn a_drag_of_encrypted_items_needs_the_password(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_encrypted(cx);
+    window.drag_out("photos");
+    assert!(window.dragged().is_empty());
+    window.input("right");
+    window.press("enter");
+    window.drag_out("photos");
+    let target = folder.path().join("photos");
+    assert_eq!(window.drop_file(0, &target), Some(Ok(())));
+    assert!(target.join("a.jpg").exists());
+}
+
+/// Returns a ZIP file with an empty file, whose name has no Unicode mark.
+fn raw_zip(name: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(name.len()).unwrap().to_le_bytes();
+    let common = [&[20, 0, 0, 0, 0, 0][..], &[0; 16], &length, &[0, 0]].concat();
+    let file = [b"PK\x03\x04", &*common, name].concat();
+    let directory = [b"PK\x01\x02\x14\x00", &*common, &[0; 14], name].concat();
+    let size = u32::try_from(directory.len()).unwrap().to_le_bytes();
+    let start = u32::try_from(file.len()).unwrap().to_le_bytes();
+    let end = [
+        b"PK\x05\x06\0\0\0\0\x01\0\x01\0",
+        &size[..],
+        &start,
+        &[0, 0],
+    ]
+    .concat();
+    [file, directory, end].concat()
+}
