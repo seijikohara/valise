@@ -8,6 +8,7 @@
 
 pub(crate) mod library;
 pub(crate) mod seven_zip;
+pub(crate) mod tar;
 pub(crate) mod zip;
 mod zip_volumes;
 
@@ -159,8 +160,13 @@ pub(crate) enum Container {
         /// Whether the list of the content is encrypted.
         hides_names: bool,
     },
-    /// A tar archive with the compression of the format, or without a compression.
-    Tar(Option<CreateFormat>),
+    Tar {
+        /// The format with the same compression. `None` means no compression.
+        format: Option<CreateFormat>,
+        /// The position of each record in the decompressed archive, and the position of the
+        /// end marker.
+        positions: Arc<[u64]>,
+    },
     /// A tar archive with a compression that Valise cannot write.
     OtherTar,
     /// A format that Valise can only read.

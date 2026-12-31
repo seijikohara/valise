@@ -2,6 +2,7 @@
 
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     io::{self, BufReader, Read, Seek, SeekFrom},
     path::Path,
     rc::Rc,
@@ -9,11 +10,12 @@ use std::{
 
 use flate2::bufread::GzDecoder;
 use jiff::Timestamp;
+use unicode_normalization::UnicodeNormalization as _;
 use valise_libarchive::{Decompressor, Header, Kind, Reader};
 
 use super::{
     Container, Data, Decoder, Flow, Listing, RecordList, Request, Wanted, error_reason,
-    permissions, read_fully,
+    permissions, read_fully, tar::Member,
 };
 use crate::{
     Control, CreateFormat, Error,
@@ -28,6 +30,11 @@ const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
 /// The size of the buffer between the file and a decoder of this crate.
 const BUFFER_SIZE: usize = 128 * 1024;
+/// The size of the buffer for the headers of a tar archive.
+const HEADER_BUFFER_SIZE: usize = 4096;
+/// The amount of decompressed data that stays in the memory in bytes. libarchive accepts
+/// 1 MB for an additional header, and reads 256 KB more than it needs.
+const RECENT_SIZE: usize = 2 << 20;
 
 /// The first bytes of an RPM package.
 const RPM_MAGIC: [u8; 4] = [0xed, 0xab, 0xee, 0xdb];
@@ -90,6 +97,97 @@ struct Stream(Rc<RefCell<Box<dyn Read>>>);
 impl Read for Stream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.0.borrow_mut().read(buffer)
+    }
+}
+
+/// The last data of a stream.
+#[derive(Default)]
+struct Recent {
+    data: VecDeque<u8>,
+    /// The position after the data.
+    end: u64,
+}
+
+impl Recent {
+    fn push(&mut self, data: &[u8]) {
+        self.end += data.len() as u64;
+        self.data.extend(data);
+        let excess = self.data.len().saturating_sub(RECENT_SIZE);
+        self.data.drain(..excess);
+    }
+
+    /// Returns the data from a position, or `None` if the data is not available any more.
+    fn from(&self, position: u64) -> Option<impl Read> {
+        let length = usize::try_from(self.end.checked_sub(position)?).ok()?;
+        let start = self.data.len().checked_sub(length)?;
+        let (first, second) = self.data.as_slices();
+        let middle = start.min(first.len());
+        Some(first[middle..].chain(&second[start - middle..]))
+    }
+}
+
+/// Keeps the last data of a stream for [`StoredNames`].
+struct Recorder {
+    stream: Box<dyn Read>,
+    recent: Rc<RefCell<Recent>>,
+}
+
+impl Read for Recorder {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.stream.read(buffer)?;
+        self.recent.borrow_mut().push(&buffer[..count]);
+        Ok(count)
+    }
+}
+
+/// Reads the names in a tar archive a second time. libarchive changes them to the form NFD,
+/// so two different names would look equal.
+enum StoredNames {
+    File(BufReader<VolumeReader>),
+    Stream(Rc<RefCell<Recent>>),
+}
+
+impl StoredNames {
+    /// Replaces the names of a record with the stored form. A name stays if the header has
+    /// another meaning for libarchive.
+    fn restore(&mut self, record: &mut Record, position: u64) {
+        let target = match &mut record.kind {
+            RecordKind::Symlink(Some(target)) | RecordKind::HardLink(target) => Some(target),
+            _ => None,
+        };
+        let needs_change =
+            |name: &RawName| matches!(name, RawName::Unicode(name) if !name.is_ascii());
+        if !needs_change(&record.name) && !target.as_deref().is_some_and(needs_change) {
+            return;
+        }
+        let member = match self {
+            Self::File(reader) => reader
+                .seek(SeekFrom::Start(position))
+                .and_then(|_| Member::read(reader))
+                .ok(),
+            Self::Stream(recent) => recent
+                .borrow()
+                .from(position)
+                .and_then(|mut data| Member::read(&mut data).ok()),
+        };
+        // An error of the disk also occurs in the next read of libarchive.
+        let Some(member) = member else {
+            return;
+        };
+        let restore = |name: &mut RawName, stored: &[u8]| {
+            let (RawName::Unicode(name), Ok(stored)) = (name, std::str::from_utf8(stored)) else {
+                return;
+            };
+            // libarchive adds "/" to the names of some folders.
+            let nfd = |name: &str| name.trim_end_matches('/').nfd().collect::<String>();
+            if nfd(name) == nfd(stored) {
+                stored.clone_into(name);
+            }
+        };
+        restore(&mut record.name, &member.name());
+        if let Some(target) = target {
+            restore(target, member.target());
+        }
     }
 }
 
@@ -242,23 +340,48 @@ pub(super) fn list(
     password: Option<&str>,
     control: &Control,
 ) -> Result<Listing, Error> {
+    let source = decompress(volumes, reader, control)?;
+    let (source, mut stored_names) = match source {
+        Source::File { .. } => {
+            let reader = volumes.reader(control);
+            let reader = BufReader::with_capacity(HEADER_BUFFER_SIZE, reader);
+            (source, StoredNames::File(reader))
+        }
+        Source::Decompressed(stream) => {
+            let recent = Rc::default();
+            let stream = Recorder {
+                stream,
+                recent: Rc::clone(&recent),
+            };
+            let source = Source::Decompressed(Box::new(stream));
+            (source, StoredNames::Stream(recent))
+        }
+    };
     let Input {
         mut reader,
         is_compressed,
         ..
-    } = open(
-        volumes,
-        decompress(volumes, reader, control)?,
-        password,
-        control,
-    )?;
+    } = open(volumes, source, password, control)?;
     let mut list = RecordList::new();
+    let mut positions = Vec::new();
     let mut damage = None;
     loop {
         control.check()?;
         match reader.next_header() {
-            Ok(Some(header)) => list.push(to_record(header, &reader.format_name()))?,
-            Ok(None) => break,
+            Ok(Some(header)) => {
+                let format = reader.format_name();
+                let mut record = to_record(header, &format);
+                if format_label(&format) == "tar" {
+                    let position = reader.header_position();
+                    positions.push(position);
+                    stored_names.restore(&mut record, position);
+                }
+                list.push(record)?;
+            }
+            Ok(None) => {
+                positions.push(reader.header_position());
+                break;
+            }
             Err(error) => {
                 let error = to_error(volumes, control, error);
                 if list.records.is_empty() || !matches!(error, Error::Damaged { .. }) {
@@ -285,7 +408,7 @@ pub(super) fn list(
         records = vec![single_file(volumes)];
     }
     let container = match format.as_str() {
-        "tar" if !is_single_file => tar_container(volumes, is_compressed, control)?,
+        "tar" if !is_single_file => tar_container(volumes, is_compressed, positions, control)?,
         _ => Container::ReadOnly,
     };
     Ok(Listing {
@@ -308,10 +431,15 @@ pub(super) fn list(
 fn tar_container(
     volumes: &Volumes,
     is_compressed: bool,
+    positions: Vec<u64>,
     control: &Control,
 ) -> Result<Container, Error> {
+    let container = |format| Container::Tar {
+        format,
+        positions: positions.into(),
+    };
     if !is_compressed {
-        return Ok(Container::Tar(None));
+        return Ok(container(None));
     }
     let mut magic = [0; 4];
     read_fully(&mut volumes.reader(control), &mut magic)
@@ -322,35 +450,16 @@ fn tar_container(
         ZSTD_MAGIC => CreateFormat::TarZst,
         _ => return Ok(Container::OtherTar),
     };
-    Ok(Container::Tar(Some(format)))
+    Ok(container(Some(format)))
 }
 
-/// Calls `each` with the position and the header of each entry of a tar archive. The reader stands at the
-/// start of the data. The function also reads the end of the archive, which can contain a
-/// checksum.
-pub(crate) fn copy_tar(
-    volumes: &Volumes,
-    control: &Control,
-    each: &mut dyn FnMut(usize, &Header, &mut Reader<'static>) -> Result<(), Error>,
-) -> Result<(), Error> {
+/// Returns the data of a tar archive without its compression.
+pub(crate) fn open_tar(volumes: &Volumes, control: &Control) -> Result<Box<dyn Read>, Error> {
     let source = decompress(volumes, volumes.reader(control), control)?;
-    let Input {
-        mut reader, stream, ..
-    } = open(volumes, source, None, control)?;
-    let mut index = 0;
-    while let Some(header) = reader
-        .next_header()
-        .map_err(|error| to_error(volumes, control, error))?
-    {
-        control.check()?;
-        each(index, &header, &mut reader)?;
-        index += 1;
-    }
-    if let Some(mut stream) = stream {
-        io::copy(&mut stream, &mut io::sink())
-            .map_err(|error| volumes.read_error(control, error))?;
-    }
-    Ok(())
+    Ok(match source {
+        Source::File { reader, .. } => Box::new(reader),
+        Source::Decompressed(stream) => stream,
+    })
 }
 
 /// Calls `each` with the data of a tar archive without its compression.
@@ -359,10 +468,7 @@ pub(crate) fn read_tar(
     control: &Control,
     each: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let mut source: Box<dyn Read> = match decompress(volumes, volumes.reader(control), control)? {
-        Source::File { reader, .. } => Box::new(reader),
-        Source::Decompressed(stream) => stream,
-    };
+    let mut source = open_tar(volumes, control)?;
     let mut buffer = vec![0; BUFFER_SIZE];
     loop {
         let count = read_fully(&mut source, &mut buffer)

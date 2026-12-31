@@ -1,9 +1,6 @@
 //! Decides what happens to each record of an archive.
 
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-};
+use std::collections::{HashMap, HashSet};
 
 use super::Changes;
 use crate::{
@@ -11,7 +8,7 @@ use crate::{
     format::{Flow, Wanted},
     mac_metadata::{self, FOLDER as METADATA_FOLDER, item_name},
     safety::split_path,
-    tree::{RawName, Record, RecordKind, to_nfc},
+    tree::{RawName, Record, RecordKind},
 };
 
 /// What happens to a record.
@@ -40,6 +37,8 @@ pub struct Plan<'a> {
     outcomes: Vec<Outcome>,
     /// The new targets of the hard links.
     targets: HashMap<usize, RawName>,
+    /// The hard links with their own data whose file does not stay.
+    detached: HashSet<usize>,
 }
 
 /// The type and the size of a record. A check of the new archive compares them.
@@ -66,6 +65,7 @@ impl<'a> Plan<'a> {
         let mut plan = Self {
             outcomes: outcomes.collect(),
             targets: HashMap::new(),
+            detached: HashSet::new(),
             archive,
         };
         plan.follow_hard_links();
@@ -94,6 +94,11 @@ impl<'a> Plan<'a> {
     /// Returns the new target of a hard link, or `None` if the target stays.
     pub fn target(&self, record: usize) -> Option<&RawName> {
         self.targets.get(&record)
+    }
+
+    /// Returns whether a hard link must become a file, because its target does not stay.
+    pub fn is_detached(&self, record: usize) -> bool {
+        self.detached.contains(&record)
     }
 
     pub fn records(&self) -> &'a [Record] {
@@ -125,34 +130,53 @@ impl<'a> Plan<'a> {
     }
 
     /// Changes the targets of the hard links to renamed files. If a file does not stay, its
-    /// first remaining link gets the data.
+    /// first remaining link gets the data, and a link with its own data becomes a file.
     fn follow_hard_links(&mut self) {
         let records = self.records();
         let is_link = |record: &Record| matches!(record.kind, RecordKind::HardLink(_));
         if !records.iter().any(is_link) {
             return;
         }
+        let encoding = self.archive.current_encoding();
+        let readable = |name: &RawName| RawName::Unicode(name.decode(encoding)).path();
         // The latest record with each path, and the links to each file.
         let mut latest: HashMap<Box<[u8]>, usize> = HashMap::new();
+        // A target can have another Unicode form than the name of the file.
+        let mut latest_readable: HashMap<Box<[u8]>, usize> = HashMap::new();
         let mut files: HashMap<usize, usize> = HashMap::new();
         let mut links: Vec<(usize, Vec<usize>)> = Vec::new();
         let mut positions: HashMap<usize, usize> = HashMap::new();
+        let mut links_with_data: Vec<(usize, usize)> = Vec::new();
         for (index, record) in records.iter().enumerate() {
             let path = record.name.path();
-            if let RecordKind::HardLink(target) = &record.kind
-                && !has_own_data(record)
-                && let Some(&found) = latest.get(&target.path())
-            {
-                if found == index || target.path() == path {
+            let found = match &record.kind {
+                RecordKind::HardLink(target) if target.path() != path => latest
+                    .get(&target.path())
+                    .or_else(|| latest_readable.get(&readable(target))),
+                // GNU tar writes a link to itself if the user names a file twice.
+                RecordKind::HardLink(_) if !has_own_data(record) => {
+                    if let Outcome::Rename(name) = &self.outcomes[index] {
+                        self.targets.insert(index, name.clone());
+                    }
                     continue;
                 }
-                let file = files.get(&found).copied().unwrap_or(found);
-                files.insert(index, file);
-                let position = *positions.entry(file).or_insert_with(|| {
-                    links.push((file, Vec::new()));
-                    links.len() - 1
-                });
-                links[position].1.push(index);
+                _ => None,
+            };
+            if let Some(&found) = found {
+                if has_own_data(record) {
+                    links_with_data.push((index, found));
+                } else {
+                    let file = files.get(&found).copied().unwrap_or(found);
+                    files.insert(index, file);
+                    let position = *positions.entry(file).or_insert_with(|| {
+                        links.push((file, Vec::new()));
+                        links.len() - 1
+                    });
+                    links[position].1.push(index);
+                }
+            }
+            if !path.is_ascii() {
+                latest_readable.insert(readable(&record.name), index);
             }
             latest.insert(path, index);
         }
@@ -172,6 +196,17 @@ impl<'a> Plan<'a> {
                 let name = name.clone();
                 self.targets
                     .extend(remaining.map(|link| (link, name.clone())));
+            }
+        }
+        for (link, file) in links_with_data {
+            match &self.outcomes[file] {
+                Outcome::Keep => {}
+                Outcome::Rename(name) => {
+                    self.targets.insert(link, name.clone());
+                }
+                Outcome::Remove => {
+                    self.detached.insert(link);
+                }
             }
         }
     }
@@ -346,13 +381,4 @@ pub fn describe(record: &Record, path: String) -> Description {
         RecordKind::Special => ("device", None),
     };
     (path, kind, size)
-}
-
-/// Returns the bytes for a name in a tar archive. libarchive returns a name with a known
-/// encoding in the form NFD, which Windows shows as separate characters.
-pub fn tar_name(name: &RawName) -> Vec<u8> {
-    match name {
-        RawName::Unicode(name) => to_nfc(Cow::Borrowed(name)).into_bytes(),
-        RawName::Bytes(name) => name.clone(),
-    }
 }

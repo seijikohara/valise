@@ -11,7 +11,7 @@ use std::{
 use libc::ssize_t;
 
 use crate::{
-    Error, Kind, Reader,
+    Error,
     ffi::{
         self, AE_IFDIR, AE_IFLNK, AE_IFREG, ARCHIVE_FATAL, ARCHIVE_OK, ARCHIVE_WARN, Archive, Entry,
     },
@@ -135,42 +135,6 @@ impl<'a> Writer<'a> {
                 ffi::archive_entry_set_symlink(self.entry, target.as_ptr());
             }
             with_utf8(|| ffi::archive_write_header(self.archive, self.entry))
-        };
-        self.check(code)
-    }
-
-    /// Starts an entry with the description of the current entry of a reader, for example
-    /// with its owner and its extended attributes. The entry gets the given name and the
-    /// given type with its target. The caller must write all data of a file.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a name contains a zero byte or if the output fails.
-    pub fn copy(&mut self, reader: &mut Reader<'_>, name: &[u8], kind: &Kind) -> Result<(), Error> {
-        let text = |text: &[u8]| CString::new(text).map_err(|error| Error::Io(error.into()));
-        let name = text(name)?;
-        let entry = reader.entry();
-        // SAFETY: The entry of the reader is valid. libarchive copies the texts. A null
-        // target removes the link.
-        let code = unsafe {
-            ffi::archive_entry_set_pathname(entry, name.as_ptr());
-            match kind {
-                Kind::File => {
-                    ffi::archive_entry_set_hardlink(entry, ptr::null());
-                    ffi::archive_entry_set_filetype(entry, AE_IFREG.into());
-                }
-                Kind::Symlink(target) => {
-                    ffi::archive_entry_set_symlink(entry, text(target)?.as_ptr());
-                }
-                Kind::HardLink(target) => {
-                    ffi::archive_entry_set_hardlink(entry, text(target)?.as_ptr());
-                    ffi::archive_entry_set_size(entry, 0);
-                }
-                Kind::Directory | Kind::Special => {}
-            }
-            // The caller also writes the empty parts of the file.
-            ffi::archive_entry_sparse_clear(entry);
-            with_utf8(|| ffi::archive_write_header(self.archive, entry))
         };
         self.check(code)
     }

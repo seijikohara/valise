@@ -119,7 +119,9 @@ impl Archive {
             "Valise cannot change a damaged archive".to_owned()
         } else {
             match self.container() {
-                Container::Zip | Container::SevenZip { .. } | Container::Tar(_) => return Ok(()),
+                Container::Zip | Container::SevenZip { .. } | Container::Tar { .. } => {
+                    return Ok(());
+                }
                 Container::OtherTar => {
                     "Valise cannot change a tar archive with this compression".to_owned()
                 }
@@ -453,7 +455,7 @@ impl Changes {
     ) -> Result<CreateOptions, Error> {
         let (format, encrypts_names) = match self.archive.container() {
             Container::SevenZip { hides_names, .. } => (CreateFormat::SevenZip, *hides_names),
-            Container::Tar(format) => (format.unwrap_or(CreateFormat::TarGz), false),
+            Container::Tar { format, .. } => (format.unwrap_or(CreateFormat::TarGz), false),
             _ => (CreateFormat::Zip, false),
         };
         let password = options.password.clone().filter(|text| !text.is_empty());
@@ -568,8 +570,9 @@ impl Changes {
             Container::SevenZip { archive: list, .. } => {
                 seven_zip::write(job, archive, list, plan, output)
             }
-            Container::Tar(format) => {
-                tar::write(job, archive, plan, *format, output).map(|(output, found)| {
+            Container::Tar { format, positions } => {
+                let input = tar::Input { archive, positions };
+                tar::write(job, &input, plan, *format, output).map(|(output, found)| {
                     digest = Some(found);
                     output
                 })
@@ -736,7 +739,7 @@ mod tests {
             let control = Control::default();
             create(&[path("a")], &old, &options, &control).unwrap();
             let archive = Archive::open(&old, &OpenOptions::default(), &control).unwrap();
-            let digest = matches!(archive.container(), Container::Tar(_)).then(|| {
+            let digest = matches!(archive.container(), Container::Tar { .. }).then(|| {
                 let mut digest = Digest::default();
                 read_tar(archive.volumes(), &control, &mut |data| {
                     digest.update(data);

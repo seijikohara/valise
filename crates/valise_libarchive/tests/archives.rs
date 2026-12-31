@@ -306,44 +306,24 @@ fn decompresses_and_checks_the_end() {
 }
 
 #[test]
-fn copies_an_entry_under_another_name() {
-    let folder = sample();
-    let owner = ["--uid", "765", "--uname", "ann"];
-    let mut arguments = vec!["--format", "pax"];
-    arguments.extend(owner);
-    arguments.extend(["-cf", "archive", "旅行"]);
-    run(folder.path(), "bsdtar", &arguments);
+fn a_header_starts_before_its_additional_headers() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    fs::write(folder.path().join("a"), "first").expect("a new file");
+    let long = "b".repeat(150);
+    fs::write(folder.path().join(&long), "second").expect("a new file");
+    run(
+        folder.path(),
+        "bsdtar",
+        &["--format", "gnutar", "-cf", "archive", "a", &long],
+    );
     let file = fs::File::open(folder.path().join("archive")).expect("an archive");
     let mut reader = Reader::from_file(file, None).expect("a known format");
-    let mut output = Vec::new();
-    let mut writer = Writer::new(&mut output).expect("a new archive");
-    while let Some(header) = reader.next_header().expect("a valid header") {
-        let kind = header.kind;
-        let name = match kind {
-            Kind::File => b"\xff.txt".to_vec(),
-            Kind::Symlink(_) => b"link".to_vec(),
-            _ => continue,
-        };
-        writer.copy(&mut reader, &name, &kind).expect("a new entry");
-        if kind == Kind::File {
-            let content = data(&mut reader).expect("valid data");
-            writer.write_data(&content).expect("new data");
-            let kind = Kind::HardLink(name);
-            writer.copy(&mut reader, b"other", &kind).expect("a link");
-        }
+    let mut positions = Vec::new();
+    while reader.next_header().expect("a valid header").is_some() {
+        positions.push(reader.header_position());
     }
-    writer.finish().expect("a complete archive");
-    fs::write(folder.path().join("copy"), &output).expect("a new file");
-    let list = run(folder.path(), "bsdtar", &["-tvf", "copy"]);
-    assert_eq!(list.lines().filter(|line| line.contains("ann")).count(), 3);
-    let reader = Reader::from_stream(output.as_slice(), None).expect("a tar archive");
-    let entries = entries(reader);
-    let find = |name: &[u8]| {
-        let entry = entries.iter().find(|(header, _)| header.name == name);
-        entry.expect("the name is in the archive")
-    };
-    // The bytes of a name can have any encoding.
-    assert_eq!(find(b"\xff.txt").1, b"content");
-    assert_eq!(find(b"other").0.kind, Kind::HardLink(b"\xff.txt".to_vec()));
-    assert!(matches!(find(b"link").0.kind, Kind::Symlink(_)));
+    // Each header and each part of the data needs a multiple of 512 bytes. The long name has
+    // its own header and data.
+    assert_eq!(positions, [0, 1024]);
+    assert_eq!(reader.header_position(), 1024 + 4 * 512);
 }

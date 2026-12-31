@@ -453,6 +453,230 @@ fn a_hard_link_keeps_the_data_of_a_removed_file() {
     assert_eq!(read(&archive, "d/c"), b"data");
 }
 
+/// Creates the data of an additional header of a tar archive.
+fn attributes(records: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for (key, value) in records {
+        let length = key.len() + value.len() + 3;
+        // The number at the start also counts its own digits.
+        let digits = (1..).find(|digits| (length + digits).to_string().len() == *digits);
+        let length = length + digits.unwrap();
+        data.extend_from_slice(format!("{length} {key}=").as_bytes());
+        data.extend_from_slice(value);
+        data.push(b'\n');
+    }
+    data
+}
+
+fn additional(kind: u8, data: &[u8]) -> TarRecord<'_> {
+    TarRecord {
+        kind,
+        ..file("additional", data)
+    }
+}
+
+fn contains(data: &[u8], part: &[u8]) -> bool {
+    data.windows(part.len()).any(|window| window == part)
+}
+
+#[test]
+fn a_tar_archive_keeps_the_blocks_of_the_other_items() {
+    let folder = folder();
+    let long = format!("{}/long.txt", "d".repeat(120));
+    let long_name = format!("{long}\0").into_bytes();
+    let global = attributes(&[("comment", b"about the archive")]);
+    let first = attributes(&[
+        ("path", "が.txt".as_bytes()),
+        ("mtime", b"1700000000.123456789"),
+        ("SCHILY.acl.access", b"user::rw-,group::r--,other::r--"),
+        ("SCHILY.xattr.user.note", b"\0\xff"),
+    ]);
+    let second = attributes(&[("path", "旧.txt".as_bytes()), ("VENDOR.x", b"kept")]);
+    let third = attributes(&[("VENDOR.y", b"also kept")]);
+    let owner = TarRecord {
+        mode: 0o4755,
+        ..file("tool", b"program")
+    };
+    let kept = [
+        additional(b'x', &first),
+        file("short", b"first"),
+        additional(b'L', &long_name),
+        file("short", b"long"),
+        owner,
+    ];
+    let mut records = vec![
+        additional(b'g', &global),
+        file("removed", b"removed content"),
+    ];
+    records.extend(kept);
+    records.extend([
+        additional(b'x', &second),
+        file("short", b"second"),
+        additional(b'x', &third),
+        file("b.txt", b"third"),
+    ]);
+    let path = write_tar(folder.path(), &records);
+    write(&folder.path().join("new.txt"), "new");
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    changes.remove(find(&archive, "removed"));
+    changes
+        .rename(find(&archive, "旧.txt"), "new name")
+        .unwrap();
+    changes.rename(find(&archive, "b.txt"), "新.txt").unwrap();
+    changes.add(&[folder.path().join("new.txt")], None, false);
+    save(&changes, &options(folder.path())).unwrap();
+
+    let data = fs::read(&path).unwrap();
+    let without_end = |mut data: Vec<u8>| {
+        data.truncate(data.len() - 1024);
+        data
+    };
+    assert!(contains(&data, &without_end(tar(&kept))));
+    assert!(contains(&data, &without_end(tar(&records[..1]))));
+    assert!(!contains(&data, b"removed"));
+    for part in ["VENDOR.x=kept", "VENDOR.y=also kept"] {
+        assert!(contains(&data, part.as_bytes()), "{part}");
+    }
+    assert!(!contains(&data, "旧".as_bytes()));
+    let archive = open(&path);
+    let long = long.as_str();
+    let content = [
+        (long, "long"),
+        ("new name", "second"),
+        ("new.txt", "new"),
+        ("tool", "program"),
+        ("が.txt", "first"),
+        ("新.txt", "third"),
+    ];
+    for (name, content) in content {
+        assert_eq!(read(&archive, name), content.as_bytes(), "{name}");
+    }
+    // Another program reads the same names.
+    let list = run(folder.path(), "bsdtar", &["-tf", "a.tar"]);
+    assert_eq!(list.lines().count(), content.len());
+}
+
+#[test]
+fn a_long_name_and_a_sparse_file_get_a_new_name() {
+    let folder = folder();
+    let long_name = "l".repeat(150);
+    let data = format!("{long_name}\0").into_bytes();
+    let sparse = attributes(&[
+        ("GNU.sparse.major", b"1"),
+        ("GNU.sparse.minor", b"0"),
+        ("GNU.sparse.name", b"sparse"),
+        ("GNU.sparse.realsize", b"1024"),
+    ]);
+    // The file starts with 512 empty bytes that the archive does not contain.
+    let mut content = b"1\n512\n512\n".to_vec();
+    content.resize(512, 0);
+    content.extend([b'x'; 512]);
+    let records = [
+        additional(b'L', &data),
+        file("short", b"long"),
+        additional(b'x', &sparse),
+        file("GNUSparseFile.0/sparse", &content),
+        additional(b'K', &data),
+        hard_link("link", "short"),
+    ];
+    let path = write_tar(folder.path(), &records);
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    let new_name = "n".repeat(200);
+    changes
+        .rename(find(&archive, &long_name), &new_name)
+        .unwrap();
+    changes.rename(find(&archive, "sparse"), "other").unwrap();
+    save(&changes, &options(folder.path())).unwrap();
+    let archive = open(&path);
+    assert_eq!(paths(&archive), ["link", &new_name, "other"]);
+    assert_eq!(read(&archive, &new_name), b"long");
+    assert_eq!(read(&archive, "link"), b"long");
+    let expected = [[0; 512], [b'x'; 512]].concat();
+    assert_eq!(read(&archive, "other"), expected);
+}
+
+#[test]
+fn a_hard_link_with_its_own_data_follows_its_file() {
+    let folder = folder();
+    let link = |name, target| TarRecord {
+        data: b"data",
+        ..hard_link(name, target)
+    };
+    let target = attributes(&[("linkpath", "か\u{3099}".as_bytes())]);
+    let name = attributes(&[("path", "が".as_bytes())]);
+    let records = [
+        // libarchive reads the data of a link only after an additional header.
+        additional(b'x', &name),
+        file("short", b"form"),
+        file("a", b"data"),
+        link("b", "a"),
+        // GNU tar writes the second record if the user names a file twice.
+        file("c", b"other"),
+        hard_link("c", "c"),
+        additional(b'x', &target),
+        hard_link("d", "short"),
+    ];
+    let path = write_tar(folder.path(), &records);
+    let archive = open(&path);
+    let mut renamed = changes(&archive);
+    for (name, new_name) in [("a", "new"), ("c", "new c"), ("が", "e")] {
+        renamed.rename(find(&archive, name), new_name).unwrap();
+    }
+    save(&renamed, &options(folder.path())).unwrap();
+    let archive = open(&path);
+    assert_eq!(paths(&archive), ["b", "d", "e", "new", "new c"]);
+    let content = [("b", "data"), ("d", "form"), ("new c", "other")];
+    for (name, content) in content {
+        assert_eq!(read(&archive, name), content.as_bytes(), "{name}");
+    }
+    fs::remove_file(folder.path().join("trash/a.tar")).unwrap();
+    let mut removed = changes(&archive);
+    removed.remove(find(&archive, "new"));
+    save(&removed, &options(folder.path())).unwrap();
+    run(folder.path(), "bsdtar", &["-xf", "a.tar", "b"]);
+    assert_eq!(fs::read(folder.path().join("b")).unwrap(), b"data");
+}
+
+#[test]
+fn two_forms_of_a_name_stay_two_items_of_a_tar_archive() {
+    let folder = folder();
+    let names = ["が", "か\u{3099}"].map(|name| attributes(&[("path", name.as_bytes())]));
+    let records = [
+        additional(b'x', &names[0]),
+        file("short", b"NFC"),
+        additional(b'x', &names[1]),
+        file("short", b"NFD"),
+        file("z", b"last"),
+    ];
+    for name in ["a.tar", "a.tar.gz"] {
+        let path = folder.path().join(name);
+        write(&path, tar(&records));
+        if name == "a.tar.gz" {
+            fs::rename(&path, folder.path().join("a.tar")).unwrap();
+            run(folder.path(), "gzip", &["-f", "a.tar"]);
+        }
+        let archive = open(&path);
+        assert_eq!(paths(&archive), ["z", "が", "が 2"], "{name}");
+        assert_eq!(read(&archive, "が"), b"NFC");
+        assert_eq!(read(&archive, "が 2"), b"NFD");
+        let mut renamed = changes(&archive);
+        renamed.rename(find(&archive, "z"), "y").unwrap();
+        save(&renamed, &options(folder.path())).unwrap();
+        let archive = open(&path);
+        assert_eq!(read(&archive, "が"), b"NFC", "{name}");
+        assert_eq!(read(&archive, "が 2"), b"NFD", "{name}");
+        fs::remove_file(folder.path().join("trash").join(name)).unwrap();
+        let mut removed = changes(&archive);
+        removed.remove(find(&archive, "が"));
+        save(&removed, &options(folder.path())).unwrap();
+        let archive = open(&path);
+        assert_eq!(paths(&archive), ["y", "が"], "{name}");
+        assert_eq!(read(&archive, "が"), b"NFD", "{name}");
+    }
+}
+
 #[test]
 fn an_earlier_version_of_a_removed_file_does_not_come_back() {
     let folder = folder();

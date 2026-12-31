@@ -221,9 +221,13 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// Returns the current entry. It is valid until the next header.
-    pub(crate) fn entry(&mut self) -> *mut Entry {
-        self.entry
+    /// Returns the position of the current header in the decompressed archive. The additional
+    /// headers of a tar archive belong to the header after them. After the last entry, the
+    /// function returns the position of the end marker.
+    pub fn header_position(&self) -> u64 {
+        // SAFETY: The archive is open.
+        let position = unsafe { ffi::archive_read_header_position(self.archive) };
+        u64::try_from(position).unwrap_or_default()
     }
 
     fn header(&self) -> Header {

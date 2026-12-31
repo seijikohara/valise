@@ -89,6 +89,7 @@ unsafe extern "C" {
     pub fn archive_read_set_seek_callback(archive: *mut Archive, callback: SeekCallback) -> c_int;
     pub fn archive_read_open1(archive: *mut Archive) -> c_int;
     pub fn archive_read_next_header2(archive: *mut Archive, entry: *mut Entry) -> c_int;
+    pub fn archive_read_header_position(archive: *mut Archive) -> i64;
     pub fn archive_read_data(archive: *mut Archive, buffer: *mut c_void, size: usize) -> ssize_t;
 
     pub fn archive_write_new() -> *mut Archive;
@@ -128,12 +129,10 @@ unsafe extern "C" {
     pub fn archive_entry_mtime_is_set(entry: *mut Entry) -> c_int;
     pub fn archive_entry_is_encrypted(entry: *mut Entry) -> c_int;
     pub fn archive_entry_set_pathname(entry: *mut Entry, name: *const c_char);
-    pub fn archive_entry_set_hardlink(entry: *mut Entry, target: *const c_char);
     pub fn archive_entry_set_symlink(entry: *mut Entry, target: *const c_char);
     pub fn archive_entry_set_filetype(entry: *mut Entry, kind: c_uint);
     pub fn archive_entry_set_perm(entry: *mut Entry, mode: mode_t);
     pub fn archive_entry_set_size(entry: *mut Entry, size: i64);
-    pub fn archive_entry_sparse_clear(entry: *mut Entry);
     pub fn archive_entry_set_mtime(entry: *mut Entry, seconds: time_t, nanoseconds: c_long);
 }
 
