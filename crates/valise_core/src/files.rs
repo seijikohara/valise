@@ -146,11 +146,16 @@ impl Drop for Moves<'_> {
     }
 }
 
-/// Gives a file the permissions and the extended attributes of another one. The attributes
+/// Gives a file the extended attributes and the permissions of another one. The attributes
 /// contain the Finder tags, and also the note that the file comes from the internet.
 pub fn copy_attributes(from: &Path, to: &Path) -> Result<(), Error> {
     let metadata = from.metadata().map_err(Error::file(from))?;
-    fs::set_permissions(to, metadata.permissions()).map_err(Error::file(to))?;
+    copy_extended_attributes(from, to)?;
+    // A file without the permission to write accepts no attributes, so this step is the last.
+    fs::set_permissions(to, metadata.permissions()).map_err(Error::file(to))
+}
+
+fn copy_extended_attributes(from: &Path, to: &Path) -> Result<(), Error> {
     let mut names = Vec::new();
     // Some volumes have no extended attributes.
     if read_all(&mut names, |buffer| listxattr(from, buffer)).is_err() {

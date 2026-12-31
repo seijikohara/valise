@@ -749,6 +749,31 @@ fn a_changed_archive_keeps_its_attributes_and_the_link_to_it() {
 }
 
 #[test]
+fn a_read_only_archive_keeps_its_attributes() {
+    for name in ["a.zip", "a.7z", "a.tar.gz"] {
+        let (folder, path) = sample(name);
+        let attributes = [
+            ("com.apple.quarantine", "0081;00000000;Safari;"),
+            ("com.example.tag", "red"),
+        ];
+        for (attribute, value) in attributes {
+            run(folder.path(), "xattr", &["-w", attribute, value, name]);
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let archive = open(&path);
+        let mut changes = changes(&archive);
+        changes.remove(find(&archive, "docs/tool"));
+        save(&changes, &options(folder.path())).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let mode = path.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o444, "{name}");
+        for (attribute, value) in attributes {
+            let text = run(folder.path(), "xattr", &["-p", attribute, name]);
+            assert_eq!(text.trim(), value, "{name}");
+        }
+    }
+}
+
+#[test]
 fn archives_of_other_programs_accept_changes() {
     let archives = [
         ("aes256.zip", Some("password")),
