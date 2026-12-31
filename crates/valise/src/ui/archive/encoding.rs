@@ -122,7 +122,7 @@ impl ArchiveView {
                         // identifiers then belong to other items.
                         let is_same = content.listing.archive().entries().len() == count;
                         let kept = is_same.then(|| (this.list.open.clone(), this.selected()));
-                        this.show(content, kept, window, cx);
+                        this.show(content, kept, true, window, cx);
                     }
                     Err(error) => this.show_error(&error, window, cx),
                 }

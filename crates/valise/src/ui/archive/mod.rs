@@ -129,6 +129,9 @@ struct List {
 struct Kept {
     open: HashSet<String>,
     selected: HashSet<String>,
+    /// Whether the list had the focus. The focus of a button must not move to the list,
+    /// where the next Return would start an extraction.
+    has_focus: bool,
 }
 
 impl ArchiveView {
@@ -231,6 +234,7 @@ impl ArchiveView {
                     .iter()
                     .map(path)
                     .collect(),
+                has_focus: self.list.focus.is_focused(window),
             }
         });
         // The list of the encodings would open again after the reading.
@@ -263,6 +267,7 @@ impl ArchiveView {
         };
         let encoding = self.encoding;
         let generation = self.next_generation();
+        let takes_focus = kept.as_ref().is_none_or(|kept| kept.has_focus);
         let perform = move |control: &Control| {
             let mut archive = Archive::open(&path, &options, control)?;
             if let Some(encoding) = encoding.filter(|_| archive.encoding().is_some()) {
@@ -300,17 +305,20 @@ impl ArchiveView {
                 _ if this.generation != generation => {}
                 Ok((content, ids)) => {
                     this.password = password;
-                    this.show(content, ids, window, cx);
+                    this.show(content, ids, takes_focus, window, cx);
                 }
                 Err(error) => this.show_error(&error, window, cx),
             },
         )
     }
 
+    /// Shows a new list. `takes_focus` lets the list have the focus that no other element
+    /// needs.
     fn show(
         &mut self,
         content: Arc<Loaded>,
         ids: Option<(HashSet<EntryId>, Vec<EntryId>)>,
+        takes_focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -324,7 +332,8 @@ impl ArchiveView {
         self.list.selection.select_all(&selected);
         self.update_rows(cx);
         // The user can already type a search.
-        if self.focus.is_focused(window) || !self.focus.contains_focused(window, cx) {
+        let is_free = self.focus.is_focused(window) || !self.focus.contains_focused(window, cx);
+        if takes_focus && is_free {
             self.list.focus.focus(window, cx);
         }
     }

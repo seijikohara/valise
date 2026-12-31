@@ -741,3 +741,12 @@ fn a_reload_closes_the_list_of_the_encodings(cx: &mut TestAppContext) {
     assert!(window.read(|view, _| view.listing().is_some()));
     assert!(!window.has(("encoding", 0_usize)));
 }
+
+#[gpui_kit::test]
+fn the_list_keeps_the_focus_during_a_reload(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.press("down cmd-r");
+    assert_eq!(window.focused_role().as_deref(), Some("List"));
+    window.press("down");
+    assert_eq!(window.rows(), ["trip", "photos*", "plan.txt"]);
+}

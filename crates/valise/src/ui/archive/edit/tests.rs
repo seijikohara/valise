@@ -534,3 +534,26 @@ fn all_formats_of_the_window_accept_changes(cx: &mut TestAppContext) {
         assert_eq!(paths(&open(&path)).len(), ITEMS.len() - 1, "{name}");
     }
 }
+
+#[gpui_kit::test]
+fn a_second_return_after_saving_keeps_the_archive(cx: &mut TestAppContext) {
+    let folder = folder();
+    let archive = archive_file(folder.path(), "trip.zip", ITEMS);
+    let values = Values {
+        moves_to_trash: true,
+        ..Values::default()
+    };
+    let mut window = TestWindow::open(values, cx, |window, cx| {
+        ArchiveView::new(archive.clone(), window, cx)
+    });
+    window.press("end cmd-backspace");
+    window.tab_to("Save changes");
+    window.press("enter enter");
+    assert_eq!(window.change_count(), 0);
+    assert!(!folder.path().join("trip").exists());
+    assert!(window.desktop.trash.borrow().is_empty());
+    assert_eq!(
+        paths(&open(&archive)),
+        ["trip/.DS_Store", "trip/photos/a.jpg", "trip/photos/b.jpg"]
+    );
+}
