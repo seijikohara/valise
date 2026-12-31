@@ -384,9 +384,20 @@ fn place(
         })?;
         paths.push(target);
     }
+    if moves.has_replaced() {
+        // The existing archive can be the only other copy, and the trash is not a must.
+        for path in &paths {
+            sync(path).map_err(Error::file(path))?;
+        }
+    }
     moves.trash_replaced(options.trash.as_ref(), &options.may_delete)?;
     moves.finish();
     Ok(paths)
+}
+
+/// Waits until the disk contains a file.
+fn sync(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
 }
 
 /// The shared state of the writers.

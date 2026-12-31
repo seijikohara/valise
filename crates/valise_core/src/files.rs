@@ -137,6 +137,11 @@ impl<'a> Moves<'a> {
         Ok(place)
     }
 
+    /// Returns whether [`Self::put_aside`] moved an item.
+    pub fn has_replaced(&self) -> bool {
+        !self.replaced.is_empty()
+    }
+
     /// Moves the items from [`Self::put_aside`] to the trash. One call moves all of
     /// them, so an error concerns all items.
     ///
