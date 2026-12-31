@@ -258,6 +258,7 @@ In a ZIP archive, you can still select and extract the undamaged files.
 
 To add more items, click **Add…**, or drop them on the window **New archive**.
 If an archive with this name exists, Valise asks before it replaces the archive.
+The existing archive moves to the Trash with all its parts after the new archive is complete. If an error occurs, the existing archive stays in its folder.
 Valise never replaces an archive that you selected, or that is in a selected folder. Select another name or another folder in this case.
 
 ### Select the format

@@ -29,7 +29,7 @@ use crate::{
     Control, Error,
     archive::BUFFER_SIZE,
     control::Meter,
-    files::{Moves, exists},
+    files::{Moves, Trash, exists},
     staging::Staging,
 };
 
@@ -141,8 +141,12 @@ pub struct CreateOptions {
     /// same time and simple permissions. A password still makes each archive
     /// different.
     pub is_reproducible: bool,
-    /// Whether the new archive replaces an existing file.
+    /// Whether the new archive replaces an existing file. The existing file moves to
+    /// `trash` after the new archive is complete.
     pub replaces: bool,
+    /// The trash for the replaced file. An error of the trash, or no trash at all, ends
+    /// the creation, and the existing file stays.
+    pub trash: Option<Trash>,
     /// The folder for a small record of the running operation. [`crate::recover`] needs
     /// it after a crash to move the replaced archive back. Without the record, the
     /// archive stays in a hidden folder.
@@ -161,6 +165,7 @@ impl Default for CreateOptions {
             converts_names: true,
             is_reproducible: false,
             replaces: false,
+            trash: None,
             recovery_folder: None,
         }
     }
@@ -237,7 +242,8 @@ pub fn survey(
 ///
 /// Returns [`Error::AlreadyExists`] if the destination exists and the options do not
 /// replace it. Returns [`Error::ReplacesSource`] if the archive would replace a file from
-/// its own content. Returns other errors if the format does not support a password, or if
+/// its own content. Returns [`Error::NotReplaced`] if the existing file cannot move to
+/// the trash. Returns other errors if the format does not support a password, or if
 /// a file is not readable.
 pub fn create(
     paths: &[PathBuf],
@@ -356,6 +362,7 @@ fn place(
         })?;
         paths.push(target);
     }
+    moves.trash_replaced(options.trash.as_ref())?;
     moves.finish();
     Ok(paths)
 }

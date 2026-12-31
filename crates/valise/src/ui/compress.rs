@@ -252,7 +252,9 @@ impl CompressView {
         let destination = self.form.destination();
         let mut options = self.form.options();
         options.replaces = replaceable == Some(&destination);
-        options.recovery_folder = desktop::get(cx).recovery_folder();
+        let desktop = desktop::get(cx);
+        options.trash = Some(desktop.trash());
+        options.recovery_folder = desktop.recovery_folder();
         let work = Work::start(
             window,
             cx,
@@ -297,8 +299,8 @@ impl CompressView {
         let question = Question {
             title: format!("Replace “{name}”?").into(),
             text: format!(
-                "The folder {} contains a file with this name. Valise deletes it after the new \
-                 archive is complete.",
+                "The folder {} contains a file with this name. The file moves to the Trash after \
+                 the new archive is complete.",
                 format::path(&self.form.folder)
             )
             .into(),

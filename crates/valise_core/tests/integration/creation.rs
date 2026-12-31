@@ -10,11 +10,11 @@ use std::{
 use tempfile::TempDir;
 use valise_core::{
     Archive, Control, CreateFormat, CreateOptions, Creation, DEVELOPER_EXCLUSIONS, EntryKind,
-    Error, ExtractOptions, Level, NameProblem, OpenOptions, Selection, create, survey,
+    Error, ExtractOptions, Level, NameProblem, OpenOptions, Selection, Trash, create, survey,
 };
 
 use crate::common::{
-    MODIFIED, all, extract, folder, noise, open, paths, read, read_with, run, tree, write,
+    MODIFIED, all, extract, folder, noise, open, paths, read, read_with, run, trash, tree, write,
 };
 
 /// "が" as two characters, as some programs for the Mac write it.
@@ -356,14 +356,73 @@ fn replaces_all_parts_only_after_a_success() {
     assert_eq!(tree(folder), before);
 
     // The parts 3 and 4 would belong to the smaller archive.
+    let place = tempfile::tempdir().unwrap();
+    let (trash, trash_content) = trash(place.path());
     let options = CreateOptions {
         exclusions: vec!["large.bin".to_owned()],
+        trash: Some(trash),
         ..replace
     };
     let result = create_with(folder, "a.zip", &options).unwrap();
     assert_eq!(result.paths, [folder.join("a.zip")]);
     assert!(!folder.join("a.zip.001").exists());
     assert!(!folder.join("a.zip.004").exists());
+    let replaced: Vec<String> = trash_content()
+        .into_iter()
+        .map(|item| item.split('=').next().unwrap().to_owned())
+        .collect();
+    let expected = [
+        "Replaced items/",
+        "Replaced items/a.zip.001",
+        "Replaced items/a.zip.002",
+        "Replaced items/a.zip.003",
+        "Replaced items/a.zip.004",
+    ];
+    assert_eq!(replaced, expected);
+}
+
+#[test]
+fn a_replaced_archive_moves_to_the_trash_at_the_end() {
+    let sample = sample();
+    let folder = sample.path();
+    write(&folder.join("a.zip"), "old");
+    let before = tree(folder);
+    let place = tempfile::tempdir().unwrap();
+    let (trash, trash_content) = trash(place.path());
+    let replace = |trash, control: &Control| {
+        let options = CreateOptions {
+            replaces: true,
+            trash,
+            ..CreateOptions::default()
+        };
+        let paths = [folder.join("旅行")];
+        create(&paths, &folder.join("a.zip"), &options, control)
+    };
+    // The existing archive stays if the trash refuses it, or if the user cancels.
+    let broken = Trash::new(|_| Err("The volume has no trash.".to_owned()));
+    for trash in [None, Some(broken)] {
+        let error = replace(trash, &Control::default()).unwrap_err();
+        assert!(
+            matches!(&error, Error::NotReplaced { path, .. } if *path == folder.join("a.zip")),
+            "{error}"
+        );
+        assert_eq!(tree(folder), before);
+    }
+    let control = at_first_report(Control::cancel);
+    let error = replace(Some(trash.clone()), &control).unwrap_err();
+    assert!(matches!(error, Error::Canceled));
+    assert_eq!(tree(folder), before);
+    assert_eq!(trash_content(), [""; 0]);
+
+    // The new archive is complete when the existing one moves.
+    let target = folder.join("a.zip");
+    let trashed = place.path().join("trash/a.zip");
+    let checked = Trash::new(move |item| {
+        assert_eq!(paths(&open(&target)), SAMPLE_PATHS);
+        fs::rename(item, &trashed).map_err(|error| error.to_string())
+    });
+    replace(Some(checked), &Control::default()).unwrap();
+    assert_eq!(trash_content(), ["a.zip=old"]);
 }
 
 #[test]
@@ -371,8 +430,10 @@ fn an_archive_never_replaces_its_own_content() {
     let folder = folder();
     let root = folder.path().join("d");
     write(&root.join("a"), "1");
+    let place = tempfile::tempdir().unwrap();
     let mut options = CreateOptions {
         replaces: true,
+        trash: Some(trash(place.path()).0),
         ..CreateOptions::default()
     };
     let destination = root.join("d.zip");
@@ -485,6 +546,9 @@ fn reproducible_archives_are_equal() {
             let options = CreateOptions {
                 is_reproducible,
                 replaces: true,
+                trash: Some(Trash::new(|item| {
+                    fs::remove_file(item).map_err(|error| error.to_string())
+                })),
                 ..options(format)
             };
             create_with(folder.path(), "archive", &options).unwrap();

@@ -17,7 +17,7 @@
 //!    [`Error::SuspiciousSize`], ask the user and set the option.
 //! 6. [`Archive::verify`] finds damaged items.
 //! 7. [`survey`] shows the size and the unsuitable names of a new archive, and
-//!    [`create()`] writes it.
+//!    [`create()`] writes it. The [`Trash`] in the options receives a replaced archive.
 //! 8. [`recover`] cleans up after a crash. Pass the same folder in the options of the
 //!    extraction and of the creation.
 //!

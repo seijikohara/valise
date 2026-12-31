@@ -96,11 +96,11 @@ pub enum Error {
         file_name(.0)
     )]
     ReplacesArchive(PathBuf),
-    /// An existing item did not move to the Trash, so the extraction did not replace
+    /// An existing item did not move to the Trash, so the operation did not replace
     /// it.
     #[error(
-        "Valise did not replace “{}”, because the item cannot move to the Trash: {} Extract the \
-         archive again, and select “Keep both”",
+        "Valise did not replace “{}”, because the item cannot move to the Trash: {} Try again, \
+         and keep the existing item",
         file_name(path),
         sentence(reason)
     )]

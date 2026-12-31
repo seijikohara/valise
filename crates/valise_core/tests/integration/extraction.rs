@@ -354,7 +354,10 @@ fn all_replaced_items_move_to_the_trash_at_once() {
                 if *path == out.join("a") && reason.contains(explanation)),
             "{error}"
         );
-        assert!(error.to_string().contains("“Keep both”"), "{error}");
+        assert!(
+            error.to_string().contains("keep the existing item"),
+            "{error}"
+        );
         assert_eq!(tree(&out), before);
     }
     let (trash, trash_content) = trash(folder.path());

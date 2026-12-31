@@ -81,9 +81,12 @@ fn an_existing_archive_is_a_question(cx: &mut TestAppContext) {
     assert!(window.has_dialog());
     window.click("cancel");
     assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert!(window.desktop.replaced.lock().unwrap().is_empty());
     window.click("create");
     window.click("confirm");
     assert_eq!(files(&path).len(), 2);
+    let replaced = window.desktop.replaced.lock().unwrap();
+    assert_eq!(*replaced, [std::path::Path::new("trip.zip")]);
 }
 
 #[gpui_kit::test]

@@ -39,7 +39,7 @@ pub trait Desktop {
     /// Returns an explanation for the user.
     fn move_to_trash(&self, file: &Path) -> Result<(), String>;
 
-    /// Returns the trash for an extraction, which runs in another thread.
+    /// Returns the trash for an operation, which runs in another thread.
     fn trash(&self) -> Trash;
 
     /// Returns the folder for the records of the running operations. The next start of
@@ -141,7 +141,7 @@ pub struct Pretend {
     pub trash: RefCell<Vec<PathBuf>>,
     /// Why no file can move to the trash.
     pub trash_error: RefCell<Option<String>>,
-    /// The names of the items that an extraction replaced.
+    /// The names of the items that an operation replaced.
     pub replaced: Arc<Mutex<Vec<PathBuf>>>,
     pub recovery_folder: Option<PathBuf>,
     /// The apps for each extension. The first one is the default app.
