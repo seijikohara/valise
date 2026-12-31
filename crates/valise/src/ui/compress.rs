@@ -404,7 +404,7 @@ impl CompressView {
             .label("Compress")
             .disabled(problem.is_some() || has_error)
             .on_click(cx.listener(|this, _, window, cx| this.start(None, window, cx)));
-        status_bar(content, [create]).px(px(PADDING)).py_2()
+        status_bar(PADDING, content, [create]).py_2()
     }
 
     /// Shows the new archive. The component `Empty` explains missing content, so it does not

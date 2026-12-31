@@ -12,7 +12,7 @@ use gpui_kit::{
         scroll::Scrollbar,
         v_flex,
     },
-    div, uniform_list,
+    div, px, uniform_list,
 };
 use valise_core::Changes;
 
@@ -23,7 +23,7 @@ use crate::{
     format,
     theme::{BODY, scaled},
     ui::{
-        elements::{caption, icon_button, quiet_icon, status_bar},
+        elements::{BAR_PADDING, caption, icon_button, quiet_icon, status_bar},
         progress::progress_bar,
     },
 };
@@ -103,8 +103,10 @@ impl ArchiveView {
             .min_h_0()
             .w_full()
             .bg(cx.theme().status_bar)
-            .child(status_bar(status, [discard, save]))
-            .children(additions.map(|list| v_flex().min_h_0().px_4().pb_2().child(list)));
+            .child(status_bar(BAR_PADDING, status, [discard, save]))
+            .children(
+                additions.map(|list| v_flex().min_h_0().px(px(BAR_PADDING)).pb_2().child(list)),
+            );
         Some(bar.into_any_element())
     }
 

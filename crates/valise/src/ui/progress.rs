@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use valise_core::Progress;
 
-use super::elements::{caption, equal_digits, status_bar};
+use super::elements::{BAR_PADDING, caption, equal_digits, status_bar};
 use crate::{format, theme::BODY};
 
 /// The longest title compared with the line. The current item gets the rest.
@@ -31,7 +31,7 @@ pub fn progress_bar(
         .small()
         .label("Stop")
         .on_click(move |_, window, cx| stop(window, cx));
-    status_bar(progress_lines(verb, progress, cx), [stop])
+    status_bar(BAR_PADDING, progress_lines(verb, progress, cx), [stop])
 }
 
 /// Shows the progress in two lines and a bar.

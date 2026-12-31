@@ -30,6 +30,8 @@ const EXPLANATION_WIDTH: f32 = 440.;
 /// The space for the focus ring of a control. A scrolling element and the component
 /// `StatusBar` cut their content.
 pub const FOCUS_RING: f32 = 3.;
+/// The distance between the content of a bar and the sides of the window.
+pub const BAR_PADDING: f32 = 16.;
 
 /// Shows secondary information.
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -167,8 +169,9 @@ pub fn field_with_button(
 }
 
 /// Shows a status and its buttons at the end of a window. The status fills the line
-/// if it can grow.
+/// if it can grow. `padding` is the distance between the content and the sides.
 pub fn status_bar(
+    padding: f32,
     status: impl IntoElement,
     buttons: impl IntoIterator<Item = Button>,
 ) -> StatusBar {
@@ -177,7 +180,9 @@ pub fn status_bar(
         .flex_none()
         .w_full()
         .gap_3()
-        .px_4()
+        .pl(px(padding))
+        // The buttons end at the same distance from the side as the content above.
+        .pr(px(padding - FOCUS_RING))
         .text_size(BODY)
         .child(status)
         .right(buttons)
