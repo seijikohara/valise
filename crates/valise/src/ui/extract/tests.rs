@@ -96,6 +96,31 @@ fn an_existing_name_is_a_question(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_deletion_needs_one_answer(cx: &mut TestAppContext) {
+    let folder = folder();
+    let archive = archive_file(folder.path(), "a.zip", &[("b.txt", b"new")]);
+    let existing = folder.path().join("b.txt");
+    fs::write(&existing, "old").unwrap();
+    let mut window = open_archives(vec![archive.clone()], folder.path(), Values::default(), cx);
+    *window.desktop.replace_error.lock().unwrap() = Some("The volume has no trash.".to_owned());
+    window.click("replace");
+    assert!(window.has_dialog());
+    // The first focus is on "Cancel".
+    window.press("enter");
+    assert_eq!(states(&window), "f");
+    assert_eq!(fs::read(&existing).unwrap(), b"old");
+    let view = window.view.clone();
+    window.cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.add(vec![archive], window, cx));
+    });
+    window.settle();
+    window.click("replace");
+    window.click("confirm");
+    assert_eq!(states(&window), "fd");
+    assert_eq!(fs::read(&existing).unwrap(), b"new");
+}
+
+#[gpui_kit::test]
 fn encrypted_names_need_the_password_once(cx: &mut TestAppContext) {
     let folder = folder();
     let options = CreateOptions {

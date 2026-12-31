@@ -77,12 +77,19 @@ unsafe extern "C" {
     pub fn archive_read_support_format_tar(archive: *mut Archive) -> c_int;
     pub fn archive_read_support_format_xar(archive: *mut Archive) -> c_int;
     pub fn archive_read_support_format_zip(archive: *mut Archive) -> c_int;
+    pub fn archive_read_set_format_option(
+        archive: *mut Archive,
+        module: *const c_char,
+        option: *const c_char,
+        value: *const c_char,
+    ) -> c_int;
     pub fn archive_read_add_passphrase(archive: *mut Archive, passphrase: *const c_char) -> c_int;
     pub fn archive_read_set_callback_data(archive: *mut Archive, data: *mut c_void) -> c_int;
     pub fn archive_read_set_read_callback(archive: *mut Archive, callback: ReadCallback) -> c_int;
     pub fn archive_read_set_seek_callback(archive: *mut Archive, callback: SeekCallback) -> c_int;
     pub fn archive_read_open1(archive: *mut Archive) -> c_int;
     pub fn archive_read_next_header2(archive: *mut Archive, entry: *mut Entry) -> c_int;
+    pub fn archive_read_header_position(archive: *mut Archive) -> i64;
     pub fn archive_read_data(archive: *mut Archive, buffer: *mut c_void, size: usize) -> ssize_t;
 
     pub fn archive_write_new() -> *mut Archive;

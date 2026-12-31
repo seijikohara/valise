@@ -144,15 +144,22 @@ impl ArchiveView {
     }
 }
 
-/// Describes the damaged items.
+/// Describes the damaged items, and the items with an unsupported method.
 fn damage(result: Verification, name: &str) -> Report {
+    let is_damaged = !result.damaged.is_empty() || result.archive_damage.is_some();
     let title = match result.damaged.len() {
+        0 if !is_damaged => {
+            let files = format::count(result.unsupported.len(), "file");
+            format!("Valise cannot test {files}")
+        }
         0 => "The archive is damaged".to_owned(),
         1 => "1 file is damaged".to_owned(),
         count => format!("{} are damaged", format::count(count, "file")),
     };
     let intact = format::count(result.intact, "other file");
-    let text = if result.damaged.is_empty() {
+    let text = if !is_damaged {
+        format!("Valise does not support their compression. It read {intact} without an error.")
+    } else if result.damaged.is_empty() {
         "Valise cannot tell which items have wrong data. Get a new copy of the archive.".to_owned()
     } else {
         format!("Valise read {intact} without an error. Get a new copy of the archive.")
@@ -163,6 +170,7 @@ fn damage(result: Verification, name: &str) -> Report {
     let items = result
         .damaged
         .into_iter()
+        .chain(result.unsupported)
         .map(|item| (item.path, item.reason));
     Report {
         title: title.into(),
@@ -177,9 +185,37 @@ fn damage(result: Verification, name: &str) -> Report {
 }
 
 /// Starts an explanation of a decoder with a capital letter.
-fn sentence(text: &str) -> String {
+pub(super) fn sentence(text: &str) -> String {
     let mut characters = text.chars();
     characters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(characters).collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use valise_core::{Archive, CreateOptions, OpenOptions, create};
+
+    use super::*;
+
+    #[test]
+    fn a_file_with_an_unsupported_method_is_not_damaged() {
+        let folder = tempfile::tempdir().unwrap();
+        let (file, path) = (folder.path().join("a"), folder.path().join("a.zip"));
+        fs::write(&file, "data").unwrap();
+        let control = Control::default();
+        create(&[file], &path, &CreateOptions::default(), &control).unwrap();
+        let mut data = fs::read(&path).unwrap();
+        // The positions of the method in the headers before and after the data.
+        let list = data.windows(4).position(|part| part == b"PK\x01\x02");
+        data[8] = 18;
+        data[list.unwrap() + 10] = 18;
+        fs::write(&path, data).unwrap();
+        let archive = Archive::open(&path, &OpenOptions::default(), &control).unwrap();
+        let report = damage(archive.verify(None, &control).unwrap(), "a.zip");
+        assert_eq!(report.title, "Valise cannot test 1 file");
+        assert_eq!(report.rows.len(), 1);
+    }
 }

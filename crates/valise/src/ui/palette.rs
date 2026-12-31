@@ -12,15 +12,13 @@ use gpui_kit::{
         h_flex,
         kbd::Kbd,
     },
-    div, px, rems,
+    div, rems,
 };
 
-use super::elements::caption;
+use super::{dialogs::dialog_width, elements::caption};
 use crate::{actions::WINDOW_CONTEXT, assets::IconName, theme::BODY};
 
 const WIDTH: f32 = 600.;
-/// The distance from the sides of a narrow window.
-const MARGIN: f32 = 24.;
 /// Shows about 11 rows.
 const LIST_HEIGHT: Rems = rems(27.);
 
@@ -116,7 +114,7 @@ pub fn open(
             dialog
                 .close_button(false)
                 .entrance(DialogEntrance::Fade)
-                .w(px(WIDTH).min(window.viewport_size().width - px(MARGIN) * 2.))
+                .w(dialog_width(WIDTH, window))
                 .p_0()
                 .content(move |content, _, _| content.child(palette.clone()))
         }

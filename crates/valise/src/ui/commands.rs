@@ -7,9 +7,10 @@ use gpui_kit::{App, Window, component::WindowExt as _};
 use super::palette::{self, Entry, Run};
 use crate::{
     actions::{
-        About, CloseWindow, CompressFiles, Extract, ExtractTo, Find, OpenArchive, OpenWebsite,
-        Reload, SelectEncoding, ShowInFinder, ShowSettings, TestArchive, ToggleDetails,
-        ToggleMacMetadata,
+        About, AddFiles, CloseWindow, CompressFiles, DiscardChanges, Extract, ExtractTo, Find,
+        LargerText, OpenArchive, OpenWebsite, Reload, RemoveItems, RenameItem, ResetTextSize,
+        RevertItems, SaveChanges, SelectEncoding, ShowInFinder, ShowSettings, SmallerText,
+        TestArchive, ToggleDetails, ToggleMacMetadata,
     },
     assets::IconName,
     format,
@@ -58,6 +59,17 @@ fn commands() -> Vec<Entry> {
     vec![
         Entry::action(ARCHIVE, IconName::PackageOpen, "Extract", Extract),
         Entry::action(ARCHIVE, IconName::FolderOpen, "Extract to…", ExtractTo),
+        Entry::action(ARCHIVE, IconName::Plus, "Add Files…", AddFiles),
+        Entry::action(ARCHIVE, IconName::Pencil, "Rename…", RenameItem),
+        Entry::action(ARCHIVE, IconName::Trash, "Remove from Archive", RemoveItems),
+        Entry::action(
+            ARCHIVE,
+            IconName::Undo,
+            "Take Back Changes of Selection",
+            RevertItems,
+        ),
+        Entry::action(ARCHIVE, IconName::Save, "Save Changes", SaveChanges),
+        Entry::action(ARCHIVE, IconName::X, "Discard Changes…", DiscardChanges),
         Entry::action(ARCHIVE, IconName::ShieldCheck, "Test Archive", TestArchive),
         Entry::action(ARCHIVE, IconName::Folder, "Show in Finder", ShowInFinder),
         Entry::action(ARCHIVE, IconName::RefreshCw, "Reload", Reload),
@@ -79,6 +91,14 @@ fn commands() -> Vec<Entry> {
             IconName::Eye,
             "Show or Hide Mac Metadata",
             ToggleMacMetadata,
+        ),
+        Entry::action(VIEW, IconName::ALargeSmall, "Larger Text", LargerText),
+        Entry::action(VIEW, IconName::ALargeSmall, "Smaller Text", SmallerText),
+        Entry::action(
+            VIEW,
+            IconName::ALargeSmall,
+            "Original Text Size",
+            ResetTextSize,
         ),
         Entry::action(APP, IconName::FileArchive, "Open…", OpenArchive),
         Entry::action(APP, IconName::Package, "Compress…", CompressFiles),

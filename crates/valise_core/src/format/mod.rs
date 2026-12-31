@@ -6,20 +6,23 @@
 //!   encryption.
 //! - libarchive reads all other formats.
 
-mod library;
+pub(crate) mod library;
+mod rar;
 pub(crate) mod seven_zip;
-mod zip;
+pub(crate) mod tar;
+pub(crate) mod zip;
 mod zip_volumes;
 
 use std::{
     fmt::Debug,
     io::{self, Read, Seek},
+    sync::Arc,
 };
 
 use jiff::Timestamp;
 
 use crate::{
-    Control, Error,
+    Control, CreateFormat, Error,
     safety::LONGEST_PATH,
     tree::{MAXIMUM_ENTRIES, RawName, Record, RecordKind},
     volumes::{VolumeReader, Volumes},
@@ -145,7 +148,34 @@ pub(crate) struct Listing {
     pub format: String,
     /// The reason why the list is incomplete.
     pub damage: Option<String>,
+    pub container: Container,
     pub decoder: Box<dyn Decoder>,
+}
+
+/// The structure of the file. It tells how to write a changed copy of the archive.
+#[derive(Clone, Debug)]
+pub(crate) enum Container {
+    Zip {
+        /// The number of items whose path a later item also has. The crate `zip` returns
+        /// only the latest item with a path.
+        earlier_items: usize,
+    },
+    SevenZip {
+        archive: Arc<sevenz_rust2::Archive>,
+        /// Whether the list of the content is encrypted.
+        hides_names: bool,
+    },
+    Tar {
+        /// The format with the same compression. `None` means no compression.
+        format: Option<CreateFormat>,
+        /// The position of each record in the decompressed archive, and the position of the
+        /// end marker.
+        positions: Arc<[u64]>,
+    },
+    /// A tar archive with a compression that Valise cannot write.
+    OtherTar,
+    /// A format that Valise can only read.
+    ReadOnly,
 }
 
 /// Collects the records of a list, and limits their memory.
@@ -229,7 +259,13 @@ pub(crate) fn list(
     if magic == b"7z\xbc\xaf\x27\x1c" {
         return seven_zip::list(volumes, reader, password, control);
     }
-    library::list(volumes, reader, password, control)
+    rar::check_encryption(volumes, control)?;
+    let listing = library::list(volumes, reader, password, control)?;
+    // libarchive finds the encrypted files of RAR 4.
+    if listing.format == library::RAR && listing.records.iter().any(|record| record.is_encrypted) {
+        return Err(rar::encryption_error());
+    }
+    Ok(listing)
 }
 
 /// Returns the explanation without the advice for the user.
@@ -241,7 +277,7 @@ pub(crate) fn error_reason(error: &Error) -> String {
 }
 
 /// Reads until the buffer is full or the data ends.
-fn read_fully(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn read_fully(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
     let mut count = 0;
     while count < buffer.len() {
         match reader.read(&mut buffer[count..]) {
@@ -285,6 +321,7 @@ mod tests {
             mode: None,
             is_encrypted: false,
             is_from_windows: false,
+            is_apple_double: None,
         }
     }
 

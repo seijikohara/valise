@@ -2,6 +2,7 @@
 
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     io::{self, BufReader, Read, Seek, SeekFrom},
     path::Path,
     rc::Rc,
@@ -9,20 +10,32 @@ use std::{
 
 use flate2::bufread::GzDecoder;
 use jiff::Timestamp;
+use unicode_normalization::UnicodeNormalization as _;
 use valise_libarchive::{Decompressor, Header, Kind, Reader};
 
 use super::{
-    Data, Decoder, Flow, Listing, RecordList, Request, Wanted, error_reason, permissions,
-    read_fully,
+    Container, Data, Decoder, Flow, Listing, RecordList, Request, Wanted, error_reason,
+    permissions, rar, read_fully, tar::Member,
 };
 use crate::{
-    Control, Error,
+    Control, CreateFormat, Error,
+    mac_metadata::{Start, has_metadata_name},
     tree::{RawName, Record, RecordKind},
     volumes::{self, VolumeReader, Volumes},
 };
 
+/// The first bytes of a file with gzip, with xz, and with Zstandard.
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+const XZ_MAGIC: [u8; 4] = [0xfd, b'7', b'z', b'X'];
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+
 /// The size of the buffer between the file and a decoder of this crate.
 const BUFFER_SIZE: usize = 128 * 1024;
+/// The size of the buffer for the headers of a tar archive.
+const HEADER_BUFFER_SIZE: usize = 4096;
+/// The amount of decompressed data that stays in the memory in bytes. libarchive accepts
+/// 1 MB for an additional header, and reads 256 KB more than it needs.
+const RECENT_SIZE: usize = 2 << 20;
 
 /// The first bytes of an RPM package.
 const RPM_MAGIC: [u8; 4] = [0xed, 0xab, 0xee, 0xdb];
@@ -36,6 +49,9 @@ const RPM_HEADER_LENGTH: usize = 16;
 const RPM_INDEX_LENGTH: u64 = 16;
 /// The signature of an RPM package ends at a multiple of this number.
 const RPM_ALIGNMENT: u64 = 8;
+
+/// The label of all RAR formats.
+pub(super) const RAR: &str = "RAR";
 
 /// The formats that store Unicode names, or that libarchive converts to Unicode.
 const UNICODE_FORMATS: [&str; 6] = ["7-Zip", "xar", "RAR", "ISO9660", "ZIP", "pax"];
@@ -52,9 +68,6 @@ const LINK_DATA_FORMATS: [&str; 3] = ["cpio", "tar", "pax"];
 struct LibraryDecoder {
     /// Whether the content is a single file without a name.
     is_single_file: bool,
-    /// Whether the format is RAR. libarchive does not detect all encrypted data in
-    /// this format, and returns random bytes.
-    is_rar: bool,
 }
 
 /// An open archive.
@@ -85,6 +98,103 @@ struct Stream(Rc<RefCell<Box<dyn Read>>>);
 impl Read for Stream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.0.borrow_mut().read(buffer)
+    }
+}
+
+/// The last data of a stream.
+#[derive(Default)]
+struct Recent {
+    data: VecDeque<u8>,
+    /// The position after the data.
+    end: u64,
+}
+
+impl Recent {
+    fn push(&mut self, data: &[u8]) {
+        self.end += data.len() as u64;
+        self.data.extend(data);
+        let excess = self.data.len().saturating_sub(RECENT_SIZE);
+        self.data.drain(..excess);
+    }
+
+    /// Returns the data from a position, or `None` if the data is not available any more.
+    fn from(&self, position: u64) -> Option<impl Read> {
+        let length = usize::try_from(self.end.checked_sub(position)?).ok()?;
+        let start = self.data.len().checked_sub(length)?;
+        let (first, second) = self.data.as_slices();
+        let middle = start.min(first.len());
+        Some(first[middle..].chain(&second[start - middle..]))
+    }
+}
+
+/// Keeps the last data of a stream for [`StoredNames`].
+struct Recorder {
+    stream: Box<dyn Read>,
+    recent: Rc<RefCell<Recent>>,
+}
+
+impl Read for Recorder {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.stream.read(buffer)?;
+        self.recent.borrow_mut().push(&buffer[..count]);
+        Ok(count)
+    }
+}
+
+/// Reads the names in a tar archive a second time. libarchive changes them to the form NFD,
+/// so two different names would look equal. It also does not tell that an additional header
+/// declares the encoding of a name before a header of GNU tar or of an older program.
+enum StoredNames {
+    File(BufReader<VolumeReader>),
+    Stream(Rc<RefCell<Recent>>),
+}
+
+impl StoredNames {
+    /// Replaces the names of a record with the stored form. A name stays if the header has
+    /// another meaning for libarchive.
+    fn restore(&mut self, record: &mut Record, position: u64) {
+        let target = match &mut record.kind {
+            RecordKind::Symlink(Some(target)) | RecordKind::HardLink(target) => Some(target),
+            _ => None,
+        };
+        let needs_change = |name: &RawName| !name.bytes().is_ascii();
+        if !needs_change(&record.name) && !target.as_deref().is_some_and(needs_change) {
+            return;
+        }
+        let member = match self {
+            Self::File(reader) => reader
+                .seek(SeekFrom::Start(position))
+                .and_then(|_| Member::read(reader))
+                .ok(),
+            Self::Stream(recent) => recent
+                .borrow()
+                .from(position)
+                .and_then(|mut data| Member::read(&mut data).ok()),
+        };
+        // An error of the disk also occurs in the next read of libarchive.
+        let Some(member) = member else {
+            return;
+        };
+        let restore = |name: &mut RawName, stored: &[u8], is_unicode: bool| {
+            if matches!(name, RawName::Bytes(_)) && !is_unicode {
+                return;
+            }
+            let (Ok(found), Ok(stored)) = (
+                std::str::from_utf8(name.bytes()),
+                std::str::from_utf8(stored),
+            ) else {
+                return;
+            };
+            // libarchive adds "/" to the names of some folders.
+            let nfd = |name: &str| name.trim_end_matches('/').nfd().collect::<String>();
+            if nfd(found) == nfd(stored) {
+                *name = RawName::Unicode(stored.to_owned());
+            }
+        };
+        restore(&mut record.name, &member.name(), member.has_unicode_name());
+        if let Some(target) = target {
+            restore(target, member.target(), member.has_unicode_target());
+        }
     }
 }
 
@@ -237,23 +347,64 @@ pub(super) fn list(
     password: Option<&str>,
     control: &Control,
 ) -> Result<Listing, Error> {
+    let source = decompress(volumes, reader, control)?;
+    let (source, mut stored_names) = match source {
+        Source::File { .. } => {
+            let reader = volumes.reader(control);
+            let reader = BufReader::with_capacity(HEADER_BUFFER_SIZE, reader);
+            (source, StoredNames::File(reader))
+        }
+        Source::Decompressed(stream) => {
+            let recent = Rc::default();
+            let stream = Recorder {
+                stream,
+                recent: Rc::clone(&recent),
+            };
+            let source = Source::Decompressed(Box::new(stream));
+            (source, StoredNames::Stream(recent))
+        }
+    };
     let Input {
         mut reader,
         is_compressed,
         ..
-    } = open(
-        volumes,
-        decompress(volumes, reader, control)?,
-        password,
-        control,
-    )?;
+    } = open(volumes, source, password, control)?;
     let mut list = RecordList::new();
+    let mut positions = Vec::new();
     let mut damage = None;
     loop {
         control.check()?;
         match reader.next_header() {
-            Ok(Some(header)) => list.push(to_record(header, &reader.format_name()))?,
-            Ok(None) => break,
+            Ok(Some(header)) => {
+                let format = reader.format_name();
+                let mut record = to_record(header, &format);
+                if format_label(&format) == "tar" {
+                    let position = reader.header_position();
+                    positions.push(position);
+                    stored_names.restore(&mut record, position);
+                    // The list reads all data of the archive in its order anyway.
+                    if record.kind == RecordKind::File && has_metadata_name(&record.name) {
+                        let mut data = |buffer: &mut [u8]| {
+                            let count = reader.read_data(buffer);
+                            count.map_err(|error| to_error(volumes, control, error))
+                        };
+                        match Start::read(&mut data) {
+                            Ok(start) => record.is_apple_double = Some(start.is_apple_double()),
+                            Err(error @ Error::Damaged { .. }) => {
+                                list.push(record)?;
+                                damage = Some(error_reason(&error));
+                                break;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                }
+                list.push(record)?;
+            }
+            Ok(None) => {
+                positions.push(reader.header_position());
+                break;
+            }
             Err(error) => {
                 let error = to_error(volumes, control, error);
                 if list.records.is_empty() || !matches!(error, Error::Damaged { .. }) {
@@ -279,13 +430,15 @@ pub(super) fn list(
         }
         records = vec![single_file(volumes)];
     }
+    let container = match format.as_str() {
+        "tar" if !is_single_file => tar_container(volumes, is_compressed, positions, control)?,
+        _ => Container::ReadOnly,
+    };
     Ok(Listing {
         records,
         damage,
-        decoder: Box::new(LibraryDecoder {
-            is_single_file,
-            is_rar: format == "RAR",
-        }),
+        container,
+        decoder: Box::new(LibraryDecoder { is_single_file }),
         format: if is_single_file {
             "Compressed file".to_owned()
         } else {
@@ -294,12 +447,65 @@ pub(super) fn list(
     })
 }
 
+/// Finds the compression of a tar archive.
+fn tar_container(
+    volumes: &Volumes,
+    is_compressed: bool,
+    positions: Vec<u64>,
+    control: &Control,
+) -> Result<Container, Error> {
+    let container = |format| Container::Tar {
+        format,
+        positions: positions.into(),
+    };
+    if !is_compressed {
+        return Ok(container(None));
+    }
+    let mut magic = [0; 4];
+    read_fully(&mut volumes.reader(control), &mut magic)
+        .map_err(|error| volumes.read_error(control, error))?;
+    let format = match magic {
+        magic if magic.starts_with(&GZIP_MAGIC) => CreateFormat::TarGz,
+        XZ_MAGIC => CreateFormat::TarXz,
+        ZSTD_MAGIC => CreateFormat::TarZst,
+        _ => return Ok(Container::OtherTar),
+    };
+    Ok(container(Some(format)))
+}
+
+/// Returns the data of a tar archive without its compression.
+pub(crate) fn open_tar(volumes: &Volumes, control: &Control) -> Result<Box<dyn Read>, Error> {
+    let source = decompress(volumes, volumes.reader(control), control)?;
+    Ok(match source {
+        Source::File { reader, .. } => Box::new(reader),
+        Source::Decompressed(stream) => stream,
+    })
+}
+
+/// Calls `each` with the data of a tar archive without its compression.
+pub(crate) fn read_tar(
+    volumes: &Volumes,
+    control: &Control,
+    each: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut source = open_tar(volumes, control)?;
+    let mut buffer = vec![0; BUFFER_SIZE];
+    loop {
+        let count = read_fully(&mut source, &mut buffer)
+            .map_err(|error| volumes.read_error(control, error))?;
+        if count == 0 {
+            return Ok(());
+        }
+        each(&buffer[..count])?;
+    }
+}
+
 /// Shortens the name from libarchive, such as "ZIP 2.0 (deflation)".
 fn format_label(name: &str) -> String {
     /// Parts of the names, and their labels. The first match counts.
     const LABELS: [(&str, &str); 10] = [
         ("ZIP", "ZIP"),
-        ("RAR", "RAR"),
+        ("RAR", RAR),
         ("CAB", "CAB"),
         ("lha", "LHA"),
         ("ISO9660", "ISO 9660"),
@@ -340,6 +546,7 @@ fn single_file(volumes: &Volumes) -> Record {
         mode: None,
         is_encrypted: false,
         is_from_windows: false,
+        is_apple_double: None,
     }
 }
 
@@ -378,12 +585,13 @@ fn to_record(header: Header, format: &str) -> Record {
         mode: Some(permissions(header.mode.into())).filter(|mode| *mode != 0),
         is_encrypted: header.is_encrypted,
         is_from_windows: WINDOWS_FORMATS.iter().any(|name| format.starts_with(name)),
+        is_apple_double: None,
     }
 }
 
 impl Decoder for LibraryDecoder {
     fn supports_encryption(&self) -> bool {
-        !self.is_rar
+        true
     }
 
     fn visit(
@@ -449,7 +657,11 @@ impl Decoder for LibraryDecoder {
 }
 
 /// Finds the meaning of an error. libarchive has no codes for these cases.
-fn to_error(volumes: &Volumes, control: &Control, error: valise_libarchive::Error) -> Error {
+pub(crate) fn to_error(
+    volumes: &Volumes,
+    control: &Control,
+    error: valise_libarchive::Error,
+) -> Error {
     let message = match error {
         valise_libarchive::Error::Io(error) => return volumes.read_error(control, error),
         valise_libarchive::Error::Archive { message, .. } => message,
@@ -462,6 +674,8 @@ fn to_error(volumes: &Volumes, control: &Control, error: valise_libarchive::Erro
         Error::WrongPassword
     } else if lowercase.contains("passphrase required") {
         Error::PasswordRequired
+    } else if lowercase.contains("rar encryption") {
+        rar::encryption_error()
     } else if lowercase.contains("encrypt") {
         Error::unsupported_encryption()
     } else if contains(&["unsupported", "not supported", "unavailable"]) {

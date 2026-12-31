@@ -7,15 +7,19 @@ use std::{
 
 use gpui_kit::{Context, EventEmitter, SharedString, Window};
 use valise_core::{
-    Archive, ConflictPolicy, Control, EntryId, EntryKind, Error, ExtractOptions, Extraction,
-    Progress, Selection, available_space, rename_new,
+    Archive, ConflictPolicy, Control, EntryId, EntryKind, Error, ExistingItem, ExtractOptions,
+    Extraction, Progress, Selection, available_space, rename_new,
 };
 
 use crate::{
     desktop, format,
     settings::{Destination, Settings},
-    work::Work,
+    work::{Work, has_unsaved},
 };
+
+/// The reason if the archive is not the archive of the extraction any more.
+const CHANGED: &str =
+    "The archive changed during the extraction, so Valise did not move the archive to the Trash.";
 
 /// An extraction. Each change of its [`Step`] is an event.
 pub struct ExtractJob {
@@ -45,6 +49,12 @@ pub enum Step {
         paths: Vec<PathBuf>,
         /// Whether at least one of them is a folder.
         has_folder: bool,
+    },
+    /// The volume of these items has no trash, so the extraction has to delete them.
+    NeedsDeletion {
+        items: Vec<ExistingItem>,
+        /// The explanation of macOS.
+        reason: SharedString,
     },
     /// The content is much larger than the archive.
     IsSuspicious {
@@ -89,6 +99,8 @@ impl ExtractJob {
         let options = ExtractOptions {
             password,
             includes_mac_metadata: Settings::get(cx).shows_mac_metadata,
+            mac_metadata: Some(desktop::MAC_METADATA),
+            restores_access_lists: true,
             trash: Some(desktop.trash()),
             recovery_folder: desktop.recovery_folder(),
             ..ExtractOptions::default()
@@ -150,6 +162,14 @@ impl ExtractJob {
         self.options.conflict = policy;
         self.has_policy = true;
         self.run(window, cx);
+    }
+
+    /// Tries again, and deletes the items of [`Step::NeedsDeletion`] permanently.
+    pub fn allow_deletion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Step::NeedsDeletion { items, .. } = &self.step {
+            self.options.may_delete = items.clone();
+            self.run(window, cx);
+        }
     }
 
     /// Continues although the content is much larger than the archive.
@@ -220,6 +240,10 @@ impl ExtractJob {
             },
             Outcome::End(Err(Error::PasswordRequired)) => Step::NeedsPassword { is_wrong: false },
             Outcome::End(Err(Error::WrongPassword)) => Step::NeedsPassword { is_wrong: true },
+            Outcome::End(Err(Error::NotReplaced { items, reason })) => Step::NeedsDeletion {
+                items,
+                reason: format::visible(&reason).into(),
+            },
             Outcome::End(Err(Error::Canceled)) => Step::Canceled,
             Outcome::End(Err(error)) => Step::Failed(format::visible(&error.to_string()).into()),
             Outcome::End(Ok(extraction)) => {
@@ -247,22 +271,38 @@ impl ExtractJob {
             && extraction.refused.is_empty()
             && extraction.skipped.is_empty()
             && self.archive.damage().is_none();
-        if settings.moves_to_trash && is_complete {
-            for file in self.archive.files() {
-                if let Err(error) = desktop.move_to_trash(&file) {
-                    log::warn!("{} stays: {error}", file.display());
-                    let error = format::visible(&error);
-                    self.trash_problem.get_or_insert_with(|| {
-                        format!(
-                            "The archive did not move to the Trash. Remove it in the Finder. \
-                             {error}"
-                        )
-                        .into()
-                    });
+        let (moves_to_trash, reveals_items) = (settings.moves_to_trash, settings.reveals_items);
+        let files = self.archive.files();
+        if moves_to_trash && is_complete && has_unsaved(&files, cx) {
+            self.trash_problem =
+                Some("The archive has unsaved changes and did not move to the Trash.".into());
+        } else if moves_to_trash && is_complete {
+            // The new content of a changed archive can be the only copy.
+            match self.archive.check_unchanged() {
+                Ok(()) => {
+                    for file in files {
+                        if let Err(error) = desktop.move_to_trash(&file) {
+                            log::warn!("{} stays: {error}", file.display());
+                            let error = format::visible(&error);
+                            self.trash_problem.get_or_insert_with(|| {
+                                format!(
+                                    "The archive did not move to the Trash. Remove it in the \
+                                     Finder. {error}"
+                                )
+                                .into()
+                            });
+                        }
+                    }
+                }
+                Err(Error::Changed(_)) => self.trash_problem = Some(CHANGED.into()),
+                Err(error) => {
+                    let error = format::visible(&error.to_string());
+                    let text = format!("The archive did not move to the Trash. {error}.");
+                    self.trash_problem = Some(text.into());
                 }
             }
         }
-        if settings.reveals_items && !extraction.items.is_empty() {
+        if reveals_items && !extraction.items.is_empty() {
             desktop.reveal(&extraction.items);
         }
     }
@@ -354,15 +394,15 @@ pub fn check_password(archive: &Archive, password: &str, control: &Control) -> R
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
+    use std::{io::Write as _, rc::Rc};
 
     use gpui_kit::{AppContext as _, Empty, Entity, TestAppContext, VisualTestContext};
-    use valise_core::CreateOptions;
+    use valise_core::{CreateFormat, CreateOptions, create};
 
     use super::*;
     use crate::{
         settings::Values,
-        testing::{archive_file, archive_file_with, folder, open},
+        testing::{archive_file, archive_file_with, folder, open, write},
     };
 
     fn start(
@@ -417,6 +457,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_deletion_is_a_question(cx: &mut TestAppContext) {
+        let folder = folder();
+        let file = archive_file(folder.path(), "a.zip", &[("b.txt", b"new")]);
+        let existing = folder.path().join("b.txt");
+        fs::write(&existing, "old").unwrap();
+        let (job, mut cx, desktop) = start(&file, Values::default(), cx);
+        *desktop.replace_error.lock().unwrap() = Some("The volume has no trash".to_owned());
+        cx.update(|window, cx| {
+            job.update(cx, |job, cx| {
+                job.set_policy(ConflictPolicy::Replace, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        job.read_with(&cx, |job, _| {
+            let Step::NeedsDeletion { items, reason } = job.step() else {
+                panic!("{:?}", job.step());
+            };
+            assert!(items.iter().map(ExistingItem::path).eq([&existing]));
+            assert_eq!(*reason, "The volume has no trash.");
+        });
+        assert_eq!(fs::read(&existing).unwrap(), b"old");
+        cx.update(|window, cx| {
+            job.update(cx, |job, cx| job.allow_deletion(window, cx));
+        });
+        cx.run_until_parked();
+        assert!(job.read_with(&cx, |job, _| matches!(job.step(), Step::Done(_))));
+        assert_eq!(fs::read(&existing).unwrap(), b"new");
+    }
+
+    #[gpui_kit::test]
     fn an_existing_folder_is_known(cx: &mut TestAppContext) {
         let folder = folder();
         let file = archive_file(folder.path(), "a.zip", &[("b/c.txt", b"new")]);
@@ -460,6 +530,127 @@ mod tests {
         }
         assert_eq!(*desktop.trash.borrow(), [file]);
         assert_eq!(*desktop.revealed.borrow(), [folder.path().join("b.txt")]);
+    }
+
+    #[gpui_kit::test]
+    fn an_ordinary_file_with_the_name_of_metadata_does_not_keep_the_archive(
+        cx: &mut TestAppContext,
+    ) {
+        let folder = folder();
+        let options = CreateOptions {
+            format: CreateFormat::SevenZip,
+            ..CreateOptions::default()
+        };
+        let items: [(&str, &[u8]); 2] = [("b.txt", b"new"), ("._b.txt", b"notes")];
+        let file = archive_file_with(folder.path(), "a.7z", &items, options);
+        let values = Values {
+            moves_to_trash: true,
+            ..Values::default()
+        };
+        let (job, cx, desktop) = start(&file, values, cx);
+        let hidden = folder.path().join("._b.txt");
+        job.read_with(&cx, |job, _| {
+            let Step::Done(extraction) = job.step() else {
+                panic!("{:?}", job.step());
+            };
+            assert_eq!(extraction.hidden_files, std::slice::from_ref(&hidden));
+        });
+        assert_eq!(fs::read(hidden).unwrap(), b"notes");
+        assert_eq!(*desktop.trash.borrow(), [file]);
+    }
+
+    #[gpui_kit::test]
+    fn an_archive_with_a_refused_item_stays(cx: &mut TestAppContext) {
+        let folder = folder();
+        let items = folder.path().join("items");
+        write(&items.join("a.txt"), b"text");
+        std::os::unix::fs::symlink("/etc", items.join("outside")).unwrap();
+        let file = folder.path().join("a.tar.gz");
+        let options = CreateOptions {
+            format: CreateFormat::TarGz,
+            ..CreateOptions::default()
+        };
+        create(&[items], &file, &options, &Control::default()).unwrap();
+        let values = Values {
+            moves_to_trash: true,
+            ..Values::default()
+        };
+        let (job, mut cx, desktop) = start(&file, values, cx);
+        // The folder with the files exists.
+        cx.update(|window, cx| {
+            job.update(cx, |job, cx| {
+                job.set_policy(ConflictPolicy::KeepBoth, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        job.read_with(&cx, |job, _| {
+            let Step::Done(extraction) = job.step() else {
+                panic!("{:?}", job.step());
+            };
+            assert_eq!(extraction.refused.len(), 1);
+        });
+        assert!(desktop.trash.borrow().is_empty());
+        assert!(file.exists());
+    }
+
+    #[gpui_kit::test]
+    fn an_archive_that_changed_during_the_extraction_stays(cx: &mut TestAppContext) {
+        type Change = fn(&Path);
+        let changes: [(Option<Change>, &str); 4] = [
+            (None, ""),
+            // The new content of the archive is the only copy.
+            (
+                Some(|file| {
+                    fs::remove_file(file).unwrap();
+                    fs::write(file, "another archive").unwrap();
+                }),
+                CHANGED,
+            ),
+            (
+                Some(|file| {
+                    let file = fs::File::options().append(true).open(file).unwrap();
+                    (&file).write_all(b"more").unwrap();
+                }),
+                CHANGED,
+            ),
+            (
+                Some(|file| fs::remove_file(file).unwrap()),
+                "The archive did not move to the Trash.",
+            ),
+        ];
+        for (change, expected) in changes {
+            let folder = folder();
+            let file = archive_file(folder.path(), "a.zip", &[("b.txt", b"new")]);
+            fs::write(folder.path().join("b.txt"), "old").unwrap();
+            let values = Values {
+                moves_to_trash: true,
+                ..Values::default()
+            };
+            let (job, mut cx, desktop) = start(&file, values, cx);
+            if let Some(change) = change {
+                let file = file.clone();
+                *desktop.on_replace.lock().unwrap() = Some(Box::new(move || change(&file)));
+            }
+            cx.update(|window, cx| {
+                job.update(cx, |job, cx| {
+                    job.set_policy(ConflictPolicy::Replace, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            assert_eq!(fs::read(folder.path().join("b.txt")).unwrap(), b"new");
+            job.read_with(&cx, |job, _| {
+                assert!(matches!(job.step(), Step::Done(_)), "{:?}", job.step());
+                let problem = job.trash_problem().map_or("", |problem| problem);
+                assert!(problem.starts_with(expected), "{problem}");
+                assert_eq!(problem.is_empty(), change.is_none(), "{problem}");
+            });
+            let expected = if change.is_none() {
+                vec![file]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(*desktop.trash.borrow(), expected);
+        }
     }
 
     #[gpui_kit::test]

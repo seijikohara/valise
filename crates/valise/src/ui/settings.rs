@@ -12,7 +12,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-        button::{Button, ToggleGroup},
+        button::{Button, ButtonVariants as _, ToggleGroup},
         checkbox::Checkbox,
         dialog::{DialogEntrance, DialogFooter},
         h_flex,
@@ -27,7 +27,7 @@ use gpui_kit::{
 use valise_core::CreateFormat;
 
 use super::{
-    dialogs::close_button,
+    dialogs::{close_button, dialog_width},
     elements::{caption, choice},
 };
 use crate::{
@@ -37,7 +37,7 @@ use crate::{
         file_types::{Change, FILE_TYPES, Opener},
     },
     settings::{Destination, OnOpen, Settings, Values},
-    theme::BODY,
+    theme::{BODY, scaled},
 };
 
 const WIDTH: f32 = 500.;
@@ -96,10 +96,10 @@ pub fn open(page: Page, window: &mut Window, cx: &mut App) {
         return;
     }
     let view = cx.new(|cx| SettingsView::new(page, window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, window, _| {
         dialog
             .title("Settings")
-            .w(px(WIDTH))
+            .w(dialog_width(WIDTH, window))
             .entrance(DialogEntrance::FadeSlide)
             .child(view.clone())
             .footer(DialogFooter::new().child(close_button("Done")))
@@ -280,6 +280,7 @@ impl SettingsView {
                     )),
                 cx,
             ))
+            .child(field("Text size", text_size(&values), cx))
             .into_any_element()
     }
 
@@ -317,7 +318,7 @@ impl SettingsView {
                 v_flex()
                     .child(check(
                         "default-omit-mac-files",
-                        "Mac metadata, such as .DS_Store",
+                        "Files that macOS adds, such as .DS_Store",
                         values.omits_mac_files,
                         |values, is_checked| values.omits_mac_files = is_checked,
                     ))
@@ -345,7 +346,7 @@ impl SettingsView {
                 h_flex()
                     .id(("file-type", position))
                     .role(Role::ListItem)
-                    .h(px(ROW_HEIGHT))
+                    .h(scaled(ROW_HEIGHT))
                     .w_full()
                     .gap_3()
                     .pl_3()
@@ -477,7 +478,7 @@ impl Render for SettingsView {
                         cx.notify();
                     })),
             )
-            .child(div().w_full().h(px(PAGE_HEIGHT)).child(page))
+            .child(div().w_full().h(scaled(PAGE_HEIGHT)).child(page))
     }
 }
 
@@ -501,6 +502,42 @@ fn select_value<T: Copy + PartialEq + 'static, const N: usize>(
     )
 }
 
+/// Shows the text size with the buttons that change it.
+fn text_size(values: &Values) -> impl IntoElement + use<> {
+    let step = |id: &'static str, sign: &'static str, label: &'static str, is_larger| {
+        let mut next = values.clone();
+        next.change_text_size(is_larger);
+        Button::new(id)
+            .outline()
+            .small()
+            .label(sign)
+            .accessibility_label(label)
+            .disabled(next == *values)
+            .on_click(move |_, _, cx: &mut App| {
+                Settings::update(cx, |values| values.change_text_size(is_larger));
+            })
+    };
+    let is_original = values.text_size == Values::default().text_size;
+    h_flex()
+        .gap_2()
+        .child(step("smaller-text", "\u{2212}", "Smaller text", false))
+        .child(
+            div()
+                .w_10()
+                .text_center()
+                .child(format!("{}%", values.text_percent())),
+        )
+        .child(step("larger-text", "+", "Larger text", true))
+        .child(
+            Button::new("reset-text")
+                .ghost()
+                .small()
+                .label("Reset")
+                .disabled(is_original)
+                .on_click(|_, _, cx| Settings::update(cx, Values::reset_text_size)),
+        )
+}
+
 /// Shows a checkbox that writes its state to the settings.
 fn check(
     id: &'static str,
@@ -509,7 +546,7 @@ fn check(
     write: impl Fn(&mut Values, bool) + 'static,
 ) -> Div {
     let write = Rc::new(write);
-    h_flex().h(px(CONTROL_HEIGHT)).child(
+    h_flex().h(scaled(CONTROL_HEIGHT)).child(
         Checkbox::new(id)
             .label(label)
             .checked(is_checked)
@@ -554,8 +591,8 @@ fn field(label: &'static str, control: impl IntoElement, cx: &App) -> Div {
         .child(
             h_flex()
                 .flex_none()
-                .w(px(LABEL_WIDTH))
-                .h(px(CONTROL_HEIGHT))
+                .w(scaled(LABEL_WIDTH))
+                .h(scaled(CONTROL_HEIGHT))
                 .justify_end()
                 .text_color(cx.theme().muted_foreground)
                 .child(label),

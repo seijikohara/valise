@@ -5,7 +5,9 @@ use std::{collections::HashMap, path::PathBuf};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Entity, Global, PathPromptOptions,
     Pixels, Render, Size, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds,
-    WindowOptions, component::TitleBar, point, px, size,
+    WindowOptions,
+    component::{Theme, TitleBar},
+    point, px, size,
 };
 use valise_core::Recovery;
 
@@ -90,7 +92,8 @@ pub fn show_start(cx: &mut App) {
         activate(window, cx);
         return;
     }
-    let options = options("Valise", start::WINDOW_SIZE, None, cx);
+    let size = start::window_size(theme::text_scale(cx));
+    let options = options("Valise", size, None, cx);
     open_window(options, cx, StartView::new, |window, _, cx| {
         cx.global_mut::<Windows>().start = Some(window)
     });
@@ -115,7 +118,8 @@ pub fn recover(cx: &mut App) {
 /// Shows the report in a window that stays open. The first window closes itself when an
 /// archive appears.
 fn report_recovery(recovery: Recovery, cx: &mut App) {
-    let options = options("Valise", start::WINDOW_SIZE, None, cx);
+    let size = start::window_size(theme::text_scale(cx));
+    let options = options("Valise", size, None, cx);
     open_window(options, cx, StartView::new, move |window, _, cx| {
         // The user can close the window in the meantime.
         let _ = window.update(cx, |_, window, cx| {
@@ -156,7 +160,8 @@ pub fn extract(paths: Vec<PathBuf>, cx: &mut App) {
         }
         state @ Extraction::None => {
             *state = Extraction::Opening(Vec::new());
-            let options = options("Extracting", extract::window_size(paths.len()), None, cx);
+            let size = extract::window_size(paths.len(), theme::text_scale(cx));
+            let options = options("Extracting", size, None, cx);
             open_window(
                 options,
                 cx,
@@ -302,6 +307,23 @@ pub fn compress(paths: Vec<PathBuf>, cx: &mut App) {
 pub fn follow_appearance<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> Subscription {
     cx.observe_window_appearance(window, |_, window, cx| {
         theme::apply(window.appearance(), cx);
+    })
+}
+
+/// Resizes a window with a fixed size after a change of the text size. `size` gets the
+/// result of [`theme::text_scale`].
+pub fn follow_text_size<V: 'static>(
+    window: &mut Window,
+    cx: &mut Context<V>,
+    size: impl Fn(&V, f32) -> Size<Pixels> + 'static,
+) -> Subscription {
+    let mut previous = theme::text_scale(cx);
+    cx.observe_global_in::<Theme>(window, move |this, window, cx| {
+        let scale = theme::text_scale(cx);
+        // The colors also belong to the theme.
+        if std::mem::replace(&mut previous, scale) != scale {
+            window.resize(size(this, scale));
+        }
     })
 }
 

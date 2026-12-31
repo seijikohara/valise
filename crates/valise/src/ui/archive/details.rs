@@ -27,7 +27,7 @@ use crate::{
     desktop, format,
     model::{Content, Listing, Preview, kind::viewer, preview},
     settings::Settings,
-    theme::{BODY, CAPTION, content_color},
+    theme::{BODY, CAPTION, content_color, scaled},
     ui::elements::{caption, equal_digits},
     work::Work,
 };
@@ -587,7 +587,7 @@ fn fact(label: &'static str, value: String, cx: &App) -> impl IntoElement + use<
         .child(
             div()
                 .flex_none()
-                .w(px(LABEL_WIDTH))
+                .w(scaled(LABEL_WIDTH))
                 .text_color(cx.theme().muted_foreground)
                 .child(label),
         )

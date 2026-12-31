@@ -3,8 +3,8 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
-    UniformListScrollHandle, Window,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    Styled as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -14,10 +14,11 @@ use gpui_kit::{
     },
     div, px, relative, uniform_list,
 };
+use valise_core::ExistingItem;
 
 use crate::{
     desktop, format,
-    theme::{BODY, CAPTION},
+    theme::{BODY, CAPTION, scaled},
 };
 
 const WIDTH: f32 = 440.;
@@ -26,6 +27,14 @@ const REPORT_WIDTH: f32 = 520.;
 const ROW_HEIGHT: f32 = 40.;
 /// The largest number of items without a scroll bar.
 const VISIBLE_ROWS: usize = 7;
+/// The distance between a dialog and the sides of a narrow window.
+const MARGIN: f32 = 24.;
+
+/// Returns the width of a dialog. `pixels` applies to the original text size.
+pub fn dialog_width(pixels: f32, window: &Window) -> Pixels {
+    let available = window.viewport_size().width - px(MARGIN) * 2.;
+    scaled(pixels).to_pixels(window.rem_size()).min(available)
+}
 
 /// A question before an operation that Valise cannot undo. The user answers with one
 /// button or with "Cancel".
@@ -55,7 +64,7 @@ pub fn ask(
         let (confirm, cancel, on_cancel) = (confirm.clone(), cancel.clone(), cancel.clone());
         dialog
             .title(question.title.clone())
-            .w(px(WIDTH))
+            .w(dialog_width(WIDTH, window))
             .overlay_closable(false)
             .entrance(DialogEntrance::FadeSlide)
             .child(paragraph(question.text.clone()))
@@ -91,6 +100,41 @@ pub fn ask(
                     )),
             )
     });
+}
+
+/// Asks whether Valise deletes existing items on a volume without a Trash. `reason` is the
+/// explanation of macOS.
+pub fn ask_to_delete(
+    items: &[ExistingItem],
+    reason: &str,
+    window: &mut Window,
+    cx: &mut App,
+    confirm: impl Fn(&mut Window, &mut App) + 'static,
+    cancel: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let question = Question {
+        title: match items {
+            [item] => format!("Delete “{}” permanently?", format::name(item.path())),
+            items => format!(
+                "Delete {} permanently?",
+                format::count(items.len(), "existing item")
+            ),
+        }
+        .into(),
+        text: format!(
+            "{} cannot move to the Trash: {reason} Valise can delete {} after the new version is \
+             complete. You cannot undo the deletion.",
+            if items.len() == 1 {
+                "The existing item"
+            } else {
+                "The existing items"
+            },
+            if items.len() == 1 { "it" } else { "them" },
+        )
+        .into(),
+        button: "Delete and replace".into(),
+    };
+    ask(question, window, cx, confirm, cancel);
 }
 
 /// Returns the button that closes a dialog without another effect.
@@ -144,7 +188,7 @@ pub fn report(report: Report, window: &mut Window, cx: &mut App) {
         .collect();
     let rows = Rc::new(rows);
     let scroll = UniformListScrollHandle::new();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let visible = rows.len().min(VISIBLE_ROWS);
         #[expect(clippy::cast_precision_loss, reason = "the number is small")]
         let height = visible as f32 * ROW_HEIGHT;
@@ -156,7 +200,7 @@ pub fn report(report: Report, window: &mut Window, cx: &mut App) {
                     .iter()
                     .map(|(path, reason)| {
                         v_flex()
-                            .h(px(ROW_HEIGHT))
+                            .h(scaled(ROW_HEIGHT))
                             .w_full()
                             .pr_3()
                             .text_size(BODY)
@@ -175,13 +219,13 @@ pub fn report(report: Report, window: &mut Window, cx: &mut App) {
         });
         dialog
             .title(title.clone())
-            .w(px(REPORT_WIDTH))
+            .w(dialog_width(REPORT_WIDTH, window))
             .entrance(DialogEntrance::FadeSlide)
             .child(
                 v_flex().gap_3().child(paragraph(text.clone())).child(
                     div()
                         .relative()
-                        .h(px(height))
+                        .h(scaled(height))
                         .child(list.size_full().track_scroll(&scroll))
                         .child(Scrollbar::vertical(&scroll)),
                 ),

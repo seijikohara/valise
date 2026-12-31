@@ -8,6 +8,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 const RECORD_SIGNATURE: u32 = 0x0201_4b50;
 const RECORD_LENGTH: usize = 46;
+/// The bit of the general purpose flags for a name and a comment in UTF-8.
+pub const FLAG_UNICODE: u16 = 1 << 11;
 const END_SIGNATURE: u32 = 0x0605_4b50;
 const END_LENGTH: usize = 22;
 const END64_SIGNATURE: u32 = 0x0606_4b50;
@@ -82,6 +84,30 @@ impl JoinedDirectory {
             start: directory.start,
             content,
         })
+    }
+
+    /// Creates a directory with some records of an archive in one file. Each record gets a new
+    /// name. `start` is the position of the old directory, and `offset` is the size of the
+    /// data before the archive. Returns `None` if a record is invalid.
+    pub fn renamed(records: &[(&[u8], &str)], start: u64, offset: u64) -> Option<Self> {
+        let mut content = Vec::new();
+        for (old, name) in records {
+            let name_length = usize::from(read_u16(old, 28)?);
+            let mut record = old.get(..RECORD_LENGTH)?.to_vec();
+            record.extend_from_slice(name.as_bytes());
+            record.extend_from_slice(old.get(RECORD_LENGTH + name_length..)?);
+            let length = u16::try_from(name.len()).ok()?;
+            record[28..30].copy_from_slice(&length.to_le_bytes());
+            // The flag also concerns the comment, so an ASCII name leaves it alone.
+            if !name.is_ascii() {
+                let flags = read_u16(old, 8)? | FLAG_UNICODE;
+                record[8..10].copy_from_slice(&flags.to_le_bytes());
+            }
+            join_record(&record, &[offset], &mut content)?;
+        }
+        let length = content.len() as u64;
+        write_end(&mut content, start, length, records.len() as u64);
+        Some(Self { start, content })
     }
 
     /// Returns a stream with the data of the parts and with the new directory.

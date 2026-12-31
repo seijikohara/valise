@@ -169,6 +169,8 @@ impl ArchiveView {
         let options = ExtractOptions {
             password: self.password.clone(),
             includes_mac_metadata: Settings::get(cx).shows_mac_metadata,
+            // An access control list could prevent the change to the name of the Finder.
+            mac_metadata: Some(desktop::MAC_METADATA),
             recovery_folder: desktop::get(cx).recovery_folder(),
             ..ExtractOptions::default()
         };
@@ -191,6 +193,11 @@ impl ArchiveView {
         );
         self.drops.current = Some((work, Progress::default()));
         cx.notify();
+    }
+
+    /// Returns whether the Finder waits for files of the archive.
+    pub(super) fn is_dropping(&self) -> bool {
+        self.drops.current.is_some()
     }
 
     pub(super) fn render_drops(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

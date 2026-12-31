@@ -90,10 +90,11 @@ pub fn run() {
     });
 }
 
-/// Prepares everything except for the settings.
+/// Prepares everything except for the settings, which the app must load first.
 pub fn init(desktop: Rc<dyn desktop::Desktop>, cx: &mut App) {
     gpui_kit::init(cx);
     theme::init(cx);
+    Settings::apply_text_size(cx);
     desktop::install(desktop, cx);
     actions::init(cx);
     windows::init(cx);

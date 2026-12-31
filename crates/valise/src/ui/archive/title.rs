@@ -12,7 +12,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, relative,
 };
 
 use super::ArchiveView;
@@ -22,7 +22,7 @@ use crate::{
     format,
     model::Listing,
     settings::Settings,
-    theme::BODY,
+    theme::{BODY, scaled},
     ui::{
         chrome,
         elements::{caption, icon_button, quiet_icon},
@@ -30,6 +30,8 @@ use crate::{
 };
 
 const SEARCH_WIDTH: f32 = 150.;
+/// Two lines of the largest text fit in the title bar.
+const LINE_HEIGHT: f32 = 1.35;
 /// A narrower window shows only the icons of the secondary commands.
 const WIDE: f32 = 820.;
 
@@ -39,11 +41,12 @@ impl ArchiveView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let is_wide = f32::from(window.viewport_size().width) >= WIDE;
+        let is_wide = window.viewport_size().width / window.rem_size() >= scaled(WIDE).0;
         let name = format::name(&self.path);
         let title = v_flex()
             .flex_1()
             .min_w_0()
+            .line_height(relative(LINE_HEIGHT))
             .child(
                 div()
                     .w_full()

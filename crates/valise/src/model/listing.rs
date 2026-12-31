@@ -298,13 +298,16 @@ mod tests {
             .collect()
     }
 
+    /// The start of a file with the metadata of macOS.
+    const METADATA: &[u8] = &[0, 5, 0x16, 7];
+
     fn sample() -> Listing {
         Listing::new(archive(&[
             ("Trip/photo 10.jpg", &[1; 30]),
             ("Trip/photo 2.jpg", &[1; 10]),
             ("Trip/Plan.txt", &[1; 20]),
-            ("Trip/._Plan.txt", &[1; 20]),
-            ("__MACOSX/Trip/x", &[1; 5]),
+            ("Trip/._Plan.txt", METADATA),
+            ("__MACOSX/Trip/._x", METADATA),
         ]))
     }
 
@@ -361,6 +364,18 @@ mod tests {
         assert_eq!(names(&listing, &found), ["Plan.txt"]);
         let found = listing.search("x", Sort::default(), true);
         assert_eq!(names(&listing, &found).len(), 4);
+    }
+
+    #[test]
+    fn an_ordinary_file_with_the_name_of_metadata_is_visible() {
+        let listing = Listing::new(archive(&[
+            ("Trip/._Plan.txt", b"text"),
+            ("__MACOSX/Trip/._x", METADATA),
+            ("__MACOSX/Trip 2/._y", b"text"),
+        ]));
+        assert_eq!((listing.files(), listing.folders()), (2, 3));
+        let found = listing.search("._", Sort::default(), false);
+        assert_eq!(names(&listing, &found), ["._Plan.txt", "._y"]);
     }
 
     #[test]

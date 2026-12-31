@@ -14,25 +14,31 @@ use zip::{
 };
 
 use super::{
-    Data, Decoder, Flow, LONGEST_TEXT, Listing, RecordList, Request, TYPE_FILE, TYPE_FOLDER,
-    TYPE_MASK, TYPE_SYMLINK, Wanted, permissions, windows_time,
-    zip_volumes::{JoinedDirectory, extra_fields, read_u16, read_u32, read_u64},
+    Container, Data, Decoder, Flow, LONGEST_TEXT, Listing, RecordList, Request, TYPE_FILE,
+    TYPE_FOLDER, TYPE_MASK, TYPE_SYMLINK, Wanted, permissions, windows_time,
+    zip_volumes::{FLAG_UNICODE, JoinedDirectory, read_u16, read_u32, read_u64},
 };
 use crate::{
     Control, Error,
+    mac_metadata::{Start, has_metadata_name},
     tree::{RawName, Record, RecordKind},
     volumes::{VolumeReader, Volumes},
 };
 
+pub(crate) use super::zip_volumes::extra_fields;
+
 /// The size of the buffer between the file and the decoder.
 const BUFFER_SIZE: usize = 128 * 1024;
+/// The size of the buffer for the first bytes of many files.
+const START_BUFFER_SIZE: usize = 4096;
+/// The first bytes of a record in the central directory.
+const RECORD_START: &[u8] = b"PK\x01\x02";
 /// The length of a record without its texts.
 const RECORD_LENGTH: usize = 46;
 
 /// The bits of the general purpose flags.
 const FLAG_ENCRYPTED: u16 = 1;
 const FLAG_STRONG_ENCRYPTION: u16 = 1 << 6;
-const FLAG_UNICODE: u16 = 1 << 11;
 /// The systems that store a Unix mode: Unix and macOS.
 const UNIX_SYSTEMS: [u8; 2] = [3, 19];
 /// The systems with "\" as the separator: MS-DOS, NTFS, and VFAT.
@@ -47,7 +53,7 @@ const FIELD_NTFS: u16 = 0x000a;
 const FIELD_TIME: u16 = 0x5455;
 const FIELD_UNICODE_PATH: u16 = 0x7075;
 
-type ZipReader = BufReader<Box<dyn Seekable>>;
+pub(crate) type ZipReader = BufReader<Box<dyn Seekable>>;
 
 #[derive(Debug)]
 struct ZipDecoder {
@@ -93,6 +99,7 @@ pub(super) fn list(
     let mut directory = Vec::new();
     reader.read_to_end(&mut directory).map_err(read_error)?;
 
+    let mut starts = BufReader::with_capacity(START_BUFFER_SIZE, reader.into_inner());
     let mut list = RecordList::new();
     let mut has_weak_encryption = Vec::with_capacity(metadata.len());
     let mut has_strong_encryption = false;
@@ -116,6 +123,17 @@ pub(super) fn list(
                 record.kind = RecordKind::Symlink(Some(raw.text(target)));
             }
         }
+        if record.kind == RecordKind::File
+            && !record.is_encrypted
+            && has_metadata_name(&record.name)
+        {
+            // An unreadable file stays unknown.
+            let file = entry.with_reader(&mut starts, ZipReadOptions::new());
+            let start = file.map_err(to_error).and_then(|mut file| {
+                Start::read(&mut |buffer| file.read(buffer).map_err(read_error))
+            });
+            record.is_apple_double = start.ok().map(|start| start.is_apple_double());
+        }
         has_weak_encryption.push(record.is_encrypted && raw.method != METHOD_AES);
         has_strong_encryption |= raw.flags & FLAG_STRONG_ENCRYPTION != 0;
         list.push(record)?;
@@ -124,6 +142,9 @@ pub(super) fn list(
         records: list.records,
         format: "ZIP".to_owned(),
         damage: None,
+        container: Container::Zip {
+            earlier_items: count_records(&directory).saturating_sub(metadata.len()),
+        },
         decoder: Box::new(ZipDecoder {
             metadata,
             joined,
@@ -131,6 +152,61 @@ pub(super) fn list(
             has_strong_encryption,
         }),
     })
+}
+
+/// Returns the number of records at the start of a central directory.
+fn count_records(directory: &[u8]) -> usize {
+    let mut rest = directory;
+    let mut count = 0;
+    while rest.starts_with(RECORD_START) {
+        let texts = [28, 30, 32].map(|position| read_u16(rest, position).map(usize::from));
+        let length = texts.into_iter().flatten().sum::<usize>() + RECORD_LENGTH;
+        let Some(next) = rest.get(length..) else {
+            break;
+        };
+        rest = next;
+        count += 1;
+    }
+    count
+}
+
+/// Opens an archive in one file for a copy of its compressed data.
+pub(crate) fn open_raw(
+    volumes: &Volumes,
+    control: &Control,
+) -> Result<ZipArchive<ZipReader>, Error> {
+    ZipArchive::new(open(volumes.reader(control), None))
+        .map_err(|error| to_error(volumes, control, error))
+}
+
+/// Opens an archive in one file as if it contained only the given entries, and as if they had
+/// the given names. A copy then keeps all other bytes of an entry. The crate `zip` changes the
+/// encoding of the comment if it gives a new name to an entry itself.
+pub(crate) fn open_renamed(
+    volumes: &Volumes,
+    entries: &[(usize, String)],
+    control: &Control,
+) -> Result<ZipArchive<ZipReader>, Error> {
+    let to_error = |error| to_error(volumes, control, error);
+    let read_error = |error| volumes.read_error(control, error);
+    let source = open_raw(volumes, control)?;
+    let metadata = source.metadata();
+    let start = source.central_directory_start();
+    let mut reader = open(volumes.reader(control), None);
+    reader.seek(SeekFrom::Start(start)).map_err(read_error)?;
+    let mut old = Vec::new();
+    reader.read_to_end(&mut old).map_err(read_error)?;
+    let mut records = Vec::with_capacity(entries.len());
+    let invalid = || Error::damaged("the list of the content is invalid");
+    for (index, name) in entries {
+        let entry = metadata.entry(*index).map_err(to_error)?;
+        let record = usize::try_from(entry.central_header_start() - start).ok();
+        let record = record.and_then(|offset| old.get(offset..));
+        records.push((record.ok_or_else(invalid)?, name.as_str()));
+    }
+    let directory =
+        JoinedDirectory::renamed(&records, start, source.offset()).ok_or_else(invalid)?;
+    ZipArchive::new(open(volumes.reader(control), Some(&directory))).map_err(to_error)
 }
 
 impl Decoder for ZipDecoder {
@@ -159,6 +235,9 @@ impl Decoder for ZipDecoder {
             let flow = match file {
                 Ok(mut file) => each(index, &mut |buffer| {
                     file.read(buffer).map_err(|error| {
+                        if let Some(error) = unsupported_method(&error) {
+                            return error;
+                        }
                         let is_invalid = error.raw_os_error().is_none() && !control.is_canceled();
                         if is_invalid && self.has_weak_encryption[index] {
                             Error::WrongPassword
@@ -184,7 +263,7 @@ impl Decoder for ZipDecoder {
     }
 }
 
-fn to_error(volumes: &Volumes, control: &Control, error: ZipError) -> Error {
+pub(crate) fn to_error(volumes: &Volumes, control: &Control, error: ZipError) -> Error {
     match error {
         ZipError::Io(error) => volumes.read_error(control, error),
         ZipError::InvalidPassword => Error::WrongPassword,
@@ -192,12 +271,25 @@ fn to_error(volumes: &Volumes, control: &Control, error: ZipError) -> Error {
         ZipError::UnsupportedArchive(reason) => {
             Error::Unsupported(format!("Valise cannot read this ZIP archive: {reason}"))
         }
-        ZipError::CompressionMethodNotSupported(method) => Error::Unsupported(format!(
-            "Valise does not support the compression method {method} of this ZIP archive"
-        )),
+        ZipError::CompressionMethodNotSupported(method) => unsupported(method),
         ZipError::InvalidArchive(reason) => Error::damaged(reason),
         error => Error::damaged(error.to_string()),
     }
+}
+
+/// Returns the error of a decoder for a method that the crate `zip` does not support. The
+/// decoder reports it at the first read.
+fn unsupported_method(error: &std::io::Error) -> Option<Error> {
+    match error.get_ref()?.downcast_ref()? {
+        ZipError::CompressionMethodNotSupported(method) => Some(unsupported(*method)),
+        _ => None,
+    }
+}
+
+fn unsupported(method: u16) -> Error {
+    Error::Unsupported(format!(
+        "Valise does not support the compression method {method} of this ZIP archive"
+    ))
 }
 
 /// A record of the central directory.
@@ -258,6 +350,7 @@ impl<'a> RawRecord<'a> {
             mode: mode.map(permissions),
             is_encrypted: self.flags & FLAG_ENCRYPTED != 0,
             is_from_windows: WINDOWS_SYSTEMS.contains(&self.system),
+            is_apple_double: None,
         }
     }
 

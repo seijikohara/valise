@@ -1,12 +1,15 @@
 //! Reads 7z archives.
 
-use std::io::{BufReader, Seek as _};
+use std::{
+    io::{BufReader, Seek as _},
+    sync::Arc,
+};
 
 use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, Password};
 
 use super::{
-    Data, Decoder, Flow, Listing, RecordList, Request, TYPE_FOLDER, TYPE_MASK, TYPE_SYMLINK,
-    Wanted, permissions, windows_time,
+    Container, Data, Decoder, Flow, Listing, RecordList, Request, TYPE_FOLDER, TYPE_MASK,
+    TYPE_SYMLINK, Wanted, permissions, windows_time,
 };
 use crate::{
     Control, Error,
@@ -27,7 +30,7 @@ pub(crate) const ATTRIBUTE_UNIX: u32 = 0x8000;
 
 #[derive(Debug)]
 struct SevenZipDecoder {
-    archive: Archive,
+    archive: Arc<Archive>,
 }
 
 pub(super) fn list(
@@ -40,9 +43,11 @@ pub(super) fn list(
     let read = |reader: &mut VolumeReader, password: &Password| {
         Archive::read_with_memory_limit(reader, password, LIST_MEMORY)
     };
+    let mut hides_names = false;
     let archive = match read(&mut reader, &Password::empty()) {
         // Only an encrypted list needs the password now.
         Err(sevenz_rust2::Error::PasswordRequired) if password.is_some() => {
+            hides_names = true;
             reader
                 .rewind()
                 .map_err(|error| volumes.read_error(control, error))?;
@@ -61,10 +66,15 @@ pub(super) fn list(
         control.check()?;
         list.push(to_record(entry, archive.is_file_encrypted(index)))?;
     }
+    let archive = Arc::new(archive);
     Ok(Listing {
         records: list.records,
         format: "7z".to_owned(),
         damage: None,
+        container: Container::SevenZip {
+            archive: Arc::clone(&archive),
+            hides_names,
+        },
         decoder: Box::new(SevenZipDecoder { archive }),
     })
 }
@@ -90,6 +100,8 @@ fn to_record(entry: &ArchiveEntry, is_encrypted: bool) -> Record {
         mode: mode.map(permissions),
         is_encrypted: is_encrypted && entry.has_stream,
         is_from_windows: false,
+        // The test of one file would decompress the whole block.
+        is_apple_double: None,
     }
 }
 
@@ -159,11 +171,19 @@ impl Decoder for SevenZipDecoder {
                 Flow::Stop => return Ok(()),
                 // The rest of the block depends on the damaged data.
                 Flow::Broken => {}
-                Flow::Next => {
-                    if let Err(error) = decoded {
-                        return Err(to_error(is_proven, error));
+                Flow::Next => match decoded.map_err(|error| to_error(is_proven, error)) {
+                    Ok(_) => {}
+                    // The other blocks can have another method.
+                    Err(Error::Unsupported(reason)) => {
+                        for index in first..=last {
+                            let mut fail = |_: &mut [u8]| Err(Error::Unsupported(reason.clone()));
+                            if wanted.take(index) && each(index, &mut fail)? == Flow::Stop {
+                                return Ok(());
+                            }
+                        }
                     }
-                }
+                    Err(error) => return Err(error),
+                },
             }
         }
 
@@ -177,7 +197,7 @@ impl Decoder for SevenZipDecoder {
     }
 }
 
-fn to_error(
+pub(crate) fn to_error(
     volumes: &Volumes,
     control: &Control,
     has_password: bool,

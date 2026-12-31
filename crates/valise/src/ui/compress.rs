@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas,
     component::{
         ActiveTheme as _, Disableable as _, Icon, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -21,11 +21,11 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px, size,
 };
-use valise_core::{Creation, Error, Progress, Survey, create, survey};
+use valise_core::{Creation, Error, ExistingItem, Progress, Survey, create, survey};
 
 use super::{
     chrome,
-    dialogs::{Question, ask},
+    dialogs::{Question, ask, ask_to_delete},
     elements::caption,
     progress::progress_bar,
 };
@@ -35,7 +35,7 @@ use crate::{
     desktop, format,
     model::compression::Form,
     settings::Settings,
-    theme::{BODY, TITLE, TITLE_BAR_HEIGHT},
+    theme::{BODY, TITLE, TITLE_BAR_HEIGHT, scaled},
     windows,
     work::Work,
 };
@@ -56,8 +56,8 @@ pub struct CompressView {
     /// What the archive will contain. `None` means that the app still counts.
     survey: Option<Result<Survey, Error>>,
     state: State,
-    /// The height of the content in the last drawing.
-    height: Pixels,
+    /// The size of the window for the content in the last drawing.
+    size: Size<Pixels>,
     _surveying: Option<Work>,
     _subscriptions: Vec<Subscription>,
 }
@@ -123,7 +123,7 @@ impl CompressView {
             inputs,
             survey: None,
             state: State::Editing { error: None },
-            height: px(INITIAL_HEIGHT),
+            size: size(px(WIDTH), px(INITIAL_HEIGHT)),
             _surveying: None,
             _subscriptions: subscriptions,
         };
@@ -245,6 +245,18 @@ impl CompressView {
 
     /// Creates the archive. `replaceable` is the file that the user allowed to replace.
     fn start(&mut self, replaceable: Option<&Path>, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_with(replaceable, Vec::new(), window, cx);
+    }
+
+    /// Creates the archive as [`Self::start`]. `may_delete` contains the files that the
+    /// user allowed to delete if their volume has no Trash.
+    fn start_with(
+        &mut self,
+        replaceable: Option<&Path>,
+        may_delete: Vec<ExistingItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.is_editing() || self.form.problem().is_some() {
             return;
         }
@@ -252,7 +264,10 @@ impl CompressView {
         let destination = self.form.destination();
         let mut options = self.form.options();
         options.replaces = replaceable == Some(&destination);
-        options.recovery_folder = desktop::get(cx).recovery_folder();
+        options.may_delete = may_delete;
+        let desktop = desktop::get(cx);
+        options.trash = Some(desktop.trash());
+        options.recovery_folder = desktop.recovery_folder();
         let work = Work::start(
             window,
             cx,
@@ -286,6 +301,10 @@ impl CompressView {
                 self.ask_to_replace(&format::name(&path), window, cx);
                 State::Editing { error: None }
             }
+            Err(Error::NotReplaced { items, reason }) => {
+                self.ask_to_delete(items, &format::visible(&reason), window, cx);
+                State::Editing { error: None }
+            }
             Err(error) => State::Editing {
                 error: Some(format::visible(&error.to_string()).into()),
             },
@@ -297,8 +316,8 @@ impl CompressView {
         let question = Question {
             title: format!("Replace “{name}”?").into(),
             text: format!(
-                "The folder {} contains a file with this name. Valise deletes it after the new \
-                 archive is complete.",
+                "The folder {} contains a file with this name. The file moves to the Trash after \
+                 the new archive is complete.",
                 format::path(&self.form.folder)
             )
             .into(),
@@ -311,6 +330,24 @@ impl CompressView {
             view.update(cx, |this, cx| this.start(Some(&destination), window, cx));
         };
         ask(question, window, cx, confirm, |_, _| {});
+    }
+
+    fn ask_to_delete(
+        &self,
+        items: Vec<ExistingItem>,
+        reason: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.entity();
+        let destination = self.form.destination();
+        let files = items.clone();
+        let confirm = move |window: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| {
+                this.start_with(Some(&destination), files.clone(), window, cx);
+            });
+        };
+        ask_to_delete(&items, reason, window, cx, confirm, |_, _| {});
     }
 
     /// Shows the number of files, and the button that starts the work.
@@ -422,17 +459,19 @@ impl CompressView {
             )
     }
 
-    /// Gives the window the height of its content.
+    /// Gives the window the size of its content.
     fn fit(&mut self, height: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let screen = window
             .display(cx)
             .map_or(px(f32::MAX), |display| display.bounds().size.height);
         let height = height.min(screen - px(SCREEN_MARGIN)).ceil();
-        if height == self.height {
+        let width = scaled(WIDTH).to_pixels(window.rem_size());
+        let size = size(width, height);
+        if size == self.size {
             return;
         }
-        self.height = height;
-        window.resize(size(px(WIDTH), height));
+        self.size = size;
+        window.resize(size);
     }
 }
 

@@ -35,6 +35,7 @@ macro_rules! icons {
 }
 
 icons![
+    ALargeSmall,
     Check,
     ChevronDown,
     ChevronRight,
@@ -62,11 +63,16 @@ icons![
     Package,
     PackageOpen,
     PanelRight,
+    Pencil,
+    Plus,
     RefreshCw,
+    Save,
     Search,
     Settings,
     ShieldCheck,
+    Trash,
     TriangleAlert,
+    Undo,
     X,
 ];
 

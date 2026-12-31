@@ -1,8 +1,8 @@
 # Test archives
 
-These archives come from the test suite of
+The archives in the folder come from the test suite of
 [libarchive 3.7.4](https://github.com/libarchive/libarchive/tree/v3.7.4/libarchive/test).
-macOS has no program that creates them.
+macOS has no program that creates archives in the formats of the files.
 
 | File | Original name | Password |
 | --- | --- | --- |

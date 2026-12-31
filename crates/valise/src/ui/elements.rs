@@ -14,12 +14,12 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative,
+    relative,
 };
 
 use crate::{
     assets::IconName,
-    theme::{BODY, CAPTION, TITLE},
+    theme::{BODY, CAPTION, TITLE, scaled},
 };
 
 /// The widest line of an explanation.
@@ -87,7 +87,7 @@ impl Placeholder {
                     )
                     .children(self.explanation.map(|text| {
                         div()
-                            .max_w(px(EXPLANATION_WIDTH))
+                            .max_w(scaled(EXPLANATION_WIDTH))
                             .text_size(BODY)
                             .line_height(relative(1.5))
                             .text_center()
