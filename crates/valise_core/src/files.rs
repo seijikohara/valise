@@ -85,11 +85,16 @@ impl ExistingItem {
     /// The status change time of the item itself is no part of the value, because each move
     /// changes it. A move does not change the time of the items inside a folder.
     fn new(path: &Path, place: &Path, control: &Control) -> Result<Self, Error> {
-        let not_examined = |part: &Path, error: &io::Error| Error::NotExamined {
-            item: path.to_owned(),
-            // An empty part would add a slash.
-            path: path.components().chain(part.components()).collect(),
-            reason: sentence(&error.to_string()),
+        let not_examined = |part: &Path, error: &io::Error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                return Error::KeepsChanging(path.to_owned());
+            }
+            Error::NotExamined {
+                item: path.to_owned(),
+                // An empty part would add a slash.
+                path: path.components().chain(part.components()).collect(),
+                reason: sentence(&error.to_string()),
+            }
         };
         let metadata = place
             .symlink_metadata()
@@ -111,6 +116,15 @@ impl ExistingItem {
     /// Returns the path of the item.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+/// Calls `examine` a second time if a part of the item disappeared during the first call.
+/// Another program can delete a temporary file in a folder at any time.
+fn try_again<T>(mut examine: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    match examine() {
+        Err(Error::KeepsChanging(_)) => examine(),
+        result => result,
     }
 }
 
@@ -226,7 +240,7 @@ impl<'a> Moves<'a> {
             Err(TrashError::Missing(reason)) => {
                 let items = self.replaced.iter();
                 let items = items
-                    .map(|(path, place)| ExistingItem::new(path, place, self.control))
+                    .map(|(path, place)| try_again(|| ExistingItem::new(path, place, self.control)))
                     .collect::<Result<Vec<_>, _>>()?;
                 if items.iter().all(|item| may_delete.contains(item)) {
                     return Ok(());
@@ -446,6 +460,47 @@ pub fn is_unsupported(error: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_part_of_an_item_needs_a_second_try() {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, place) = (Path::new("/out/d"), folder.path().join("d"));
+        let control = Control::default();
+        let examine = || ExistingItem::new(path, &place, &control);
+        // The item comes back before the second call.
+        let mut calls = 0;
+        let item = try_again(|| {
+            calls += 1;
+            let result = examine();
+            fs::create_dir_all(&place).unwrap();
+            result
+        });
+        assert_eq!((item.unwrap().path(), calls), (path, 2));
+
+        fs::remove_dir(&place).unwrap();
+        let mut calls = 0;
+        let error = try_again(|| {
+            calls += 1;
+            examine()
+        });
+        let error = error.unwrap_err();
+        assert!(matches!(&error, Error::KeepsChanging(item) if item == path));
+        assert_eq!(calls, 2);
+        let text = error.to_string();
+        assert!(text.contains("Another application changes"), "{text}");
+        assert!(!text.contains("permissions"), "{text}");
+    }
+
+    #[test]
+    fn other_errors_of_an_item_need_no_second_try() {
+        let mut calls = 0;
+        let result = try_again(|| -> Result<(), Error> {
+            calls += 1;
+            Err(Error::Canceled)
+        });
+        assert!(matches!(result, Err(Error::Canceled)));
+        assert_eq!(calls, 1);
+    }
 
     #[test]
     fn a_volume_without_a_full_flush_gets_an_ordinary_flush() {

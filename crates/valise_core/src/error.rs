@@ -130,6 +130,14 @@ pub enum Error {
         /// The explanation of the operating system as a sentence.
         reason: String,
     },
+    /// The volume of an existing item has no Trash, and a part of the item disappeared twice while
+    /// Valise read the item. The item stays, because its content is unknown.
+    #[error(
+        "Valise did not replace “{}”, because the Trash is not available. Another application \
+         changes the item. Try again",
+        file_name(.0)
+    )]
+    KeepsChanging(PathBuf),
     /// An existing item did not move to the Trash of its volume, so the operation did not
     /// replace it.
     #[error(

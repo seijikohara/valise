@@ -243,8 +243,8 @@ impl Archive {
     /// Returns [`Error::PasswordRequired`] or [`Error::WrongPassword`] for encrypted
     /// items, [`Error::SuspiciousSize`] for a possible trap, and other errors if the
     /// archive is damaged or if the destination is not writable. Returns
-    /// [`Error::ReplacesArchive`], [`Error::NotReplaced`], [`Error::NotExamined`], or
-    /// [`Error::TrashFailed`] if an existing item has to stay. Offer
+    /// [`Error::ReplacesArchive`], [`Error::NotReplaced`], [`Error::NotExamined`],
+    /// [`Error::KeepsChanging`], or [`Error::TrashFailed`] if an existing item has to stay. Offer
     /// [`ConflictPolicy::KeepBoth`] in these cases.
     pub fn extract(
         &self,
