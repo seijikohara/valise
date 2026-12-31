@@ -139,10 +139,14 @@ Valise never replaces an item without a question:
 **Replace** also moves an existing folder with its whole content to the Trash. It does not combine two folders.
 If you replace more than one item, the Trash receives them in a folder with the name `Replaced items`.
 
-Valise replaces nothing in these cases. Extract the archive again, and select **Keep both**:
+Some volumes, such as network volumes, have no Trash. Valise then asks one more question, which shows the number of existing items:
 
-- The existing item is the archive itself, or a folder that contains the archive.
-- The item cannot move to the Trash, for example because the volume has no Trash.
+| Button | Effect |
+| --- | --- |
+| **Cancel** | The existing items stay, and Valise extracts nothing |
+| **Delete and replace** | Valise extracts the archive again, and deletes the existing items permanently at the end |
+
+Valise never replaces the archive itself, or a folder that contains the archive. Extract the archive again, and select **Keep both** in this case.
 
 ### If two items in the archive have the same name
 
@@ -259,6 +263,7 @@ In a ZIP archive, you can still select and extract the undamaged files.
 To add more items, click **Add…**, or drop them on the window **New archive**.
 If an archive with this name exists, Valise asks before it replaces the archive.
 The existing archive moves to the Trash with all its parts after the new archive is complete. If an error occurs, the existing archive stays in its folder.
+On a volume without a Trash, Valise asks before it deletes the existing archive permanently. **Delete and replace** starts the compression again.
 Valise never replaces an archive that you selected, or that is in a selected folder. Select another name or another folder in this case.
 
 ### Select the format

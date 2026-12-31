@@ -114,6 +114,25 @@ pub const OTHER: &[(&str, Draw)] = &[
         std::fs::remove_dir(&folder)?;
         picture
     }),
+    ("other-extract-deletion", |home, appearance| {
+        let path = demo::trip(home)?;
+        let folder = home.join("Downloads/Trip to Kyoto");
+        std::fs::create_dir_all(&folder)?;
+        let size = extract::window_size(1, 1.);
+        let mut scene = Scene::open(Values::default(), size, appearance, |window, cx| {
+            ExtractView::new(vec![path], window, cx)
+        })?;
+        *scene
+            .desktop
+            .replace_error
+            .lock()
+            .expect("no test thread failed") =
+            Some("The volume “Backup” doesn’t have a Trash.".to_owned());
+        scene.click("replace")?;
+        let picture = scene.picture();
+        std::fs::remove_dir(&folder)?;
+        picture
+    }),
     ("other-drag", |home, appearance| {
         let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
         scene.press("down down shift-down")?;

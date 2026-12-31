@@ -155,7 +155,7 @@ The values come from a release build on December 31, 2026. These conditions appl
 - **Previews:** Valise shows pictures (PNG, JPEG, GIF, WebP, and SVG) and text. It reads up to 8 MiB of a file, and shows up to 1 MiB of text. A GIF shows only its first picture.
 - **Split archives:** Valise joins only the [naming schemes in the user guide](docs/guide.md#split-archives). It does not join, for example, a set of CAB files.
 - **Metadata:** A new archive does not contain Finder tags, extended attributes, and access control lists. Valise does not restore them either.
-- **Replaced items:** Valise replaces an item or an archive only if it can move to the Trash. Some volumes, such as network volumes, have no Trash.
+- **Volumes without a Trash:** Some volumes, such as network volumes, have no Trash. Valise asks before it deletes a replaced item on such a volume, and then starts the extraction or the compression again.
 - **Functions without a test by hand:** Only automated tests cover the drag to the Finder, the services, and the change of the default apps.
 - **Languages:** The app is available only in English.
 

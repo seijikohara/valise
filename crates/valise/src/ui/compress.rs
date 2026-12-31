@@ -25,7 +25,7 @@ use valise_core::{Creation, Error, Progress, Survey, create, survey};
 
 use super::{
     chrome,
-    dialogs::{Question, ask},
+    dialogs::{Question, ask, ask_to_delete},
     elements::caption,
     progress::progress_bar,
 };
@@ -245,6 +245,18 @@ impl CompressView {
 
     /// Creates the archive. `replaceable` is the file that the user allowed to replace.
     fn start(&mut self, replaceable: Option<&Path>, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_with(replaceable, Vec::new(), window, cx);
+    }
+
+    /// Creates the archive as [`Self::start`]. `may_delete` contains the files that the
+    /// user allowed to delete if they cannot move to the Trash.
+    fn start_with(
+        &mut self,
+        replaceable: Option<&Path>,
+        may_delete: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.is_editing() || self.form.problem().is_some() {
             return;
         }
@@ -252,6 +264,7 @@ impl CompressView {
         let destination = self.form.destination();
         let mut options = self.form.options();
         options.replaces = replaceable == Some(&destination);
+        options.may_delete = may_delete;
         let desktop = desktop::get(cx);
         options.trash = Some(desktop.trash());
         options.recovery_folder = desktop.recovery_folder();
@@ -288,6 +301,10 @@ impl CompressView {
                 self.ask_to_replace(&format::name(&path), window, cx);
                 State::Editing { error: None }
             }
+            Err(Error::NotReplaced { paths, reason }) => {
+                self.ask_to_delete(paths, &format::visible(&reason), window, cx);
+                State::Editing { error: None }
+            }
             Err(error) => State::Editing {
                 error: Some(format::visible(&error.to_string()).into()),
             },
@@ -313,6 +330,24 @@ impl CompressView {
             view.update(cx, |this, cx| this.start(Some(&destination), window, cx));
         };
         ask(question, window, cx, confirm, |_, _| {});
+    }
+
+    fn ask_to_delete(
+        &self,
+        paths: Vec<PathBuf>,
+        reason: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.entity();
+        let destination = self.form.destination();
+        let files = paths.clone();
+        let confirm = move |window: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| {
+                this.start_with(Some(&destination), files.clone(), window, cx);
+            });
+        };
+        ask_to_delete(&paths, reason, window, cx, confirm, |_, _| {});
     }
 
     /// Shows the number of files, and the button that starts the work.

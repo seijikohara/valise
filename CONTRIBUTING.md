@@ -83,7 +83,7 @@ This decision has two effects:
 - **No `unsafe` code in the core:** `valise_core` forbids it. Add a call to macOS to `valise_macos`.
 - **No write outside of the target folder:** Each path from an archive goes through `safety.rs`. Never write through a symbolic link.
 - **No unfinished files:** Write to a hidden folder or a temporary file first. An error or a stop leaves nothing in the target folder.
-- **No replacement without a question:** Ask the user before you replace or delete an item. An extraction or a creation moves the replaced items to the Trash as its last step.
+- **No replacement without a question:** Ask the user before you replace or delete an item. An extraction or a creation moves the replaced items to the Trash as its last step. If the Trash refuses them, ask again before you delete them.
 - **No saved password:** Never write a password to a file, a setting, or the log.
 - **No network:** The app opens no connection itself.
 - **One list of types:** `FILE_TYPES` in `model/file_types.rs`, `ARCHIVES` in `model/kind.rs`, and `Info.plist` must agree.

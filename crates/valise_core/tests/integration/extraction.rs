@@ -350,8 +350,8 @@ fn all_replaced_items_move_to_the_trash_at_once() {
     ] {
         let error = replace(trash).unwrap_err();
         assert!(
-            matches!(&error, Error::NotReplaced { path, reason }
-                if *path == out.join("a") && reason.contains(explanation)),
+            matches!(&error, Error::NotReplaced { paths, reason }
+                if *paths == [out.join("a"), out.join("b")] && reason.contains(explanation)),
             "{error}"
         );
         assert!(
@@ -369,6 +369,44 @@ fn all_replaced_items_move_to_the_trash_at_once() {
         "Replaced items/b=old b",
     ];
     assert_eq!(trash_content(), expected);
+}
+
+#[test]
+fn deletes_replaced_items_only_with_a_permission() {
+    let folder = folder();
+    let path = folder.path().join("archive.tar");
+    write(&path, tar(&[file("a", b"1"), file("b", b"2")]));
+    let archive = open(&path);
+    let selection = Selection::Items(archive.roots().to_vec());
+    let out = folder.path().join("out");
+    write(&out.join("a"), "old a");
+    write(&out.join("b/c"), "old c");
+    let before = tree(&out);
+    let replace = |trash, may_delete: &[&str]| {
+        let options = ExtractOptions {
+            conflict: ConflictPolicy::Replace,
+            trash: Some(trash),
+            may_delete: may_delete.iter().map(|name| out.join(name)).collect(),
+            ..ExtractOptions::default()
+        };
+        archive.extract(&selection, &out, &options, &Control::default())
+    };
+    let broken = || Trash::new(|_| Err("The volume has no trash.".to_owned()));
+    // The permission does not include the folder.
+    let error = replace(broken(), &["a"]).unwrap_err();
+    assert!(
+        matches!(&error, Error::NotReplaced { paths, .. } if paths.len() == 2),
+        "{error}"
+    );
+    assert_eq!(tree(&out), before);
+
+    // A working trash still receives the items.
+    let (trash, trash_content) = trash(folder.path());
+    replace(trash, &["a", "b"]).unwrap();
+    assert_eq!(trash_content().len(), 4);
+
+    replace(broken(), &["a", "b"]).unwrap();
+    assert_eq!(tree(&out), ["a=1", "b=2"]);
 }
 
 #[test]

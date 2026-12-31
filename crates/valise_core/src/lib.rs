@@ -14,7 +14,8 @@
 //! 5. [`Archive::conflicts`] finds existing names, and [`Archive::extract`] writes the
 //!    items. A [`Trash`] in the options receives the replaced items. For a drag to
 //!    another app, extract the items into a temporary folder. After
-//!    [`Error::SuspiciousSize`], ask the user and set the option.
+//!    [`Error::SuspiciousSize`] or [`Error::NotReplaced`], ask the user and set the
+//!    option.
 //! 6. [`Archive::verify`] finds damaged items.
 //! 7. [`survey`] shows the size and the unsuitable names of a new archive, and
 //!    [`create()`] writes it. The [`Trash`] in the options receives a replaced archive.

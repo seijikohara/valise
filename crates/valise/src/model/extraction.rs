@@ -46,6 +46,12 @@ pub enum Step {
         /// Whether at least one of them is a folder.
         has_folder: bool,
     },
+    /// These items cannot move to the trash, so the extraction has to delete them.
+    NeedsDeletion {
+        paths: Vec<PathBuf>,
+        /// The explanation of macOS.
+        reason: SharedString,
+    },
     /// The content is much larger than the archive.
     IsSuspicious {
         size: Option<u64>,
@@ -152,6 +158,14 @@ impl ExtractJob {
         self.run(window, cx);
     }
 
+    /// Tries again, and deletes the items of [`Step::NeedsDeletion`] permanently.
+    pub fn allow_deletion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Step::NeedsDeletion { paths, .. } = &self.step {
+            self.options.may_delete = paths.clone();
+            self.run(window, cx);
+        }
+    }
+
     /// Continues although the content is much larger than the archive.
     pub fn allow_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.options.allows_suspicious_size = true;
@@ -220,6 +234,10 @@ impl ExtractJob {
             },
             Outcome::End(Err(Error::PasswordRequired)) => Step::NeedsPassword { is_wrong: false },
             Outcome::End(Err(Error::WrongPassword)) => Step::NeedsPassword { is_wrong: true },
+            Outcome::End(Err(Error::NotReplaced { paths, reason })) => Step::NeedsDeletion {
+                paths,
+                reason: format::visible(&reason).into(),
+            },
             Outcome::End(Err(Error::Canceled)) => Step::Canceled,
             Outcome::End(Err(error)) => Step::Failed(format::visible(&error.to_string()).into()),
             Outcome::End(Ok(extraction)) => {
@@ -414,6 +432,36 @@ mod tests {
         assert_eq!(*desktop.replaced.lock().unwrap(), [Path::new("b.txt")]);
         assert!(desktop.trash.borrow().is_empty());
         assert!(desktop.revealed.borrow().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_deletion_is_a_question(cx: &mut TestAppContext) {
+        let folder = folder();
+        let file = archive_file(folder.path(), "a.zip", &[("b.txt", b"new")]);
+        let existing = folder.path().join("b.txt");
+        fs::write(&existing, "old").unwrap();
+        let (job, mut cx, desktop) = start(&file, Values::default(), cx);
+        *desktop.replace_error.lock().unwrap() = Some("The volume has no trash".to_owned());
+        cx.update(|window, cx| {
+            job.update(cx, |job, cx| {
+                job.set_policy(ConflictPolicy::Replace, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        job.read_with(&cx, |job, _| {
+            let expected = Step::NeedsDeletion {
+                paths: vec![existing.clone()],
+                reason: "The volume has no trash.".into(),
+            };
+            assert_eq!(*job.step(), expected);
+        });
+        assert_eq!(fs::read(&existing).unwrap(), b"old");
+        cx.update(|window, cx| {
+            job.update(cx, |job, cx| job.allow_deletion(window, cx));
+        });
+        cx.run_until_parked();
+        assert!(job.read_with(&cx, |job, _| matches!(job.step(), Step::Done(_))));
+        assert_eq!(fs::read(&existing).unwrap(), b"new");
     }
 
     #[gpui_kit::test]

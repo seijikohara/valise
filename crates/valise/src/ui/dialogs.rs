@@ -101,6 +101,41 @@ pub fn ask(
     });
 }
 
+/// Asks whether Valise deletes existing items that cannot move to the Trash. `reason` is
+/// the explanation of macOS.
+pub fn ask_to_delete(
+    paths: &[PathBuf],
+    reason: &str,
+    window: &mut Window,
+    cx: &mut App,
+    confirm: impl Fn(&mut Window, &mut App) + 'static,
+    cancel: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let question = Question {
+        title: match paths {
+            [path] => format!("Delete “{}” permanently?", format::name(path)),
+            paths => format!(
+                "Delete {} permanently?",
+                format::count(paths.len(), "existing item")
+            ),
+        }
+        .into(),
+        text: format!(
+            "{} cannot move to the Trash: {reason} Valise can delete {} after the new version is \
+             complete. You cannot undo the deletion.",
+            if paths.len() == 1 {
+                "The existing item"
+            } else {
+                "The existing items"
+            },
+            if paths.len() == 1 { "it" } else { "them" },
+        )
+        .into(),
+        button: "Delete and replace".into(),
+    };
+    ask(question, window, cx, confirm, cancel);
+}
+
 /// Returns the button that closes a dialog without another effect.
 pub fn close_button(label: &'static str) -> impl IntoElement {
     fixed(

@@ -389,10 +389,11 @@ fn a_replaced_archive_moves_to_the_trash_at_the_end() {
     let before = tree(folder);
     let place = tempfile::tempdir().unwrap();
     let (trash, trash_content) = trash(place.path());
-    let replace = |trash, control: &Control| {
+    let replace = |trash, may_delete, control: &Control| {
         let options = CreateOptions {
             replaces: true,
             trash,
+            may_delete,
             ..CreateOptions::default()
         };
         let paths = [folder.join("旅行")];
@@ -400,16 +401,16 @@ fn a_replaced_archive_moves_to_the_trash_at_the_end() {
     };
     // The existing archive stays if the trash refuses it, or if the user cancels.
     let broken = Trash::new(|_| Err("The volume has no trash.".to_owned()));
-    for trash in [None, Some(broken)] {
-        let error = replace(trash, &Control::default()).unwrap_err();
+    for trash in [None, Some(broken.clone())] {
+        let error = replace(trash, Vec::new(), &Control::default()).unwrap_err();
         assert!(
-            matches!(&error, Error::NotReplaced { path, .. } if *path == folder.join("a.zip")),
+            matches!(&error, Error::NotReplaced { paths, .. } if *paths == [folder.join("a.zip")]),
             "{error}"
         );
         assert_eq!(tree(folder), before);
     }
     let control = at_first_report(Control::cancel);
-    let error = replace(Some(trash.clone()), &control).unwrap_err();
+    let error = replace(Some(trash.clone()), Vec::new(), &control).unwrap_err();
     assert!(matches!(error, Error::Canceled));
     assert_eq!(tree(folder), before);
     assert_eq!(trash_content(), [""; 0]);
@@ -421,7 +422,15 @@ fn a_replaced_archive_moves_to_the_trash_at_the_end() {
         assert_eq!(paths(&open(&target)), SAMPLE_PATHS);
         fs::rename(item, &trashed).map_err(|error| error.to_string())
     });
-    replace(Some(checked), &Control::default()).unwrap();
+    replace(Some(checked), Vec::new(), &Control::default()).unwrap();
+    assert_eq!(trash_content(), ["a.zip=old"]);
+
+    // The user allowed the deletion.
+    write(&folder.join("a.zip"), "old");
+    let may_delete = vec![folder.join("a.zip")];
+    replace(Some(broken), may_delete, &Control::default()).unwrap();
+    assert_eq!(paths(&open(&folder.join("a.zip"))), SAMPLE_PATHS);
+    assert_eq!(items(folder).len(), 2);
     assert_eq!(trash_content(), ["a.zip=old"]);
 }
 

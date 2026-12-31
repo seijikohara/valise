@@ -99,15 +99,17 @@ pub enum Error {
     /// An existing item did not move to the Trash, so the operation did not replace
     /// it.
     #[error(
-        "Valise did not replace “{}”, because the item cannot move to the Trash: {} Try again, \
-         and keep the existing item",
-        file_name(path),
-        sentence(reason)
+        "Valise did not replace {}, because the Trash is not available: {reason} Try again, and \
+         keep the existing items",
+        match paths.as_slice() {
+            [path] => format!("“{}”", file_name(path)),
+            paths => format!("{} items", paths.len()),
+        }
     )]
     NotReplaced {
-        /// The existing item. It is unchanged.
-        path: PathBuf,
-        /// The explanation of the operating system.
+        /// The existing items. They are unchanged.
+        paths: Vec<PathBuf>,
+        /// The explanation of the operating system as a sentence.
         reason: String,
     },
     /// The user canceled the operation.
@@ -169,7 +171,7 @@ fn file_name(path: &std::path::Path) -> String {
 }
 
 /// Returns the text with a full stop at the end.
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     format!("{}.", text.trim_end_matches(['.', '。']))
 }
 

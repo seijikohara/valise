@@ -147,6 +147,9 @@ pub struct CreateOptions {
     /// The trash for the replaced file. An error of the trash, or no trash at all, ends
     /// the creation, and the existing file stays.
     pub trash: Option<Trash>,
+    /// The existing files that Valise deletes if they cannot move to the trash. Ask the
+    /// user after [`Error::NotReplaced`], and pass the files of the error.
+    pub may_delete: Vec<PathBuf>,
     /// The folder for a small record of the running operation. [`crate::recover`] needs
     /// it after a crash to move the replaced archive back. Without the record, the
     /// archive stays in a hidden folder.
@@ -166,6 +169,7 @@ impl Default for CreateOptions {
             is_reproducible: false,
             replaces: false,
             trash: None,
+            may_delete: Vec::new(),
             recovery_folder: None,
         }
     }
@@ -362,7 +366,7 @@ fn place(
         })?;
         paths.push(target);
     }
-    moves.trash_replaced(options.trash.as_ref())?;
+    moves.trash_replaced(options.trash.as_ref(), &options.may_delete)?;
     moves.finish();
     Ok(paths)
 }

@@ -16,7 +16,10 @@ use gpui_kit::{
 use valise_core::{ConflictPolicy, Extraction};
 
 use super::{
-    dialogs::{Question, Report, ask, dialog_width, fixed, ignore_held_keys, paragraph, report},
+    dialogs::{
+        Question, Report, ask, ask_to_delete, dialog_width, fixed, ignore_held_keys, paragraph,
+        report,
+    },
     password,
 };
 use crate::{
@@ -38,6 +41,17 @@ pub fn react(job: &Entity<ExtractJob>, step: &Step, window: &mut Window, cx: &mu
         Step::NeedsPassword { is_wrong } => ask_password(job, *is_wrong, window, cx),
         Step::HasConflicts { paths, has_folder } => {
             ask_policy(job, paths, *has_folder, window, cx);
+        }
+        Step::NeedsDeletion { paths, reason } => {
+            let (accepted, canceled) = (job.clone(), job.clone());
+            ask_to_delete(
+                paths,
+                reason,
+                window,
+                cx,
+                move |window, cx| accepted.update(cx, |job, cx| job.allow_deletion(window, cx)),
+                move |_, cx| canceled.update(cx, |job, cx| job.cancel(cx)),
+            );
         }
         Step::IsSuspicious { size, available } => {
             ask_size(job, *size, *available, window, cx);

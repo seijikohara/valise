@@ -15,7 +15,7 @@ use rustix::{
 };
 use unicode_normalization::UnicodeNormalization as _;
 
-use crate::{Error, staging::Staging};
+use crate::{Error, error::sentence, staging::Staging};
 
 /// Moves an item to the trash. This crate calls no function of macOS, so the caller
 /// passes it.
@@ -95,22 +95,33 @@ impl<'a> Moves<'a> {
 
     /// Moves the items from [`Self::put_aside`] to the trash. One call moves all of
     /// them, so an error concerns all items.
-    pub fn trash_replaced(&self, trash: Option<&Trash>) -> Result<(), Error> {
-        let Some(&first) = self.replaced.first() else {
-            return Ok(());
-        };
-        let (path, place) = &self.moves[first];
-        let item = match self.replaced.len() {
-            1 => place,
+    ///
+    /// If the trash refuses the items, and `may_delete` contains all of them, they stay
+    /// in the hidden folder. The end of the hidden folder deletes them.
+    pub fn trash_replaced(
+        &self,
+        trash: Option<&Trash>,
+        may_delete: &[PathBuf],
+    ) -> Result<(), Error> {
+        let item = match self.replaced.as_slice() {
+            [] => return Ok(()),
+            [only] => &self.moves[*only].1,
             _ => &self.staging.replaced_folder(),
         };
-        trash
+        let result = trash
             .ok_or_else(|| "There is no trash.".to_owned())
-            .and_then(|trash| (trash.0)(item))
-            .map_err(|reason| Error::NotReplaced {
-                path: path.clone(),
-                reason,
-            })
+            .and_then(|trash| (trash.0)(item));
+        let Err(reason) = result else {
+            return Ok(());
+        };
+        let paths = self.replaced.iter().map(|index| &self.moves[*index].0);
+        if paths.clone().all(|path| may_delete.contains(path)) {
+            return Ok(());
+        }
+        Err(Error::NotReplaced {
+            paths: paths.cloned().collect(),
+            reason: sentence(&reason),
+        })
     }
 
     pub fn finish(mut self) {

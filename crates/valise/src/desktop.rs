@@ -143,6 +143,8 @@ pub struct Pretend {
     pub trash_error: RefCell<Option<String>>,
     /// The names of the items that an operation replaced.
     pub replaced: Arc<Mutex<Vec<PathBuf>>>,
+    /// Why no replaced item can move to the trash.
+    pub replace_error: Arc<Mutex<Option<String>>>,
     pub recovery_folder: Option<PathBuf>,
     /// The apps for each extension. The first one is the default app.
     pub apps: RefCell<BTreeMap<String, Vec<PathBuf>>>,
@@ -165,7 +167,12 @@ impl Desktop for Pretend {
 
     fn trash(&self) -> Trash {
         let replaced = Arc::clone(&self.replaced);
+        let replace_error = Arc::clone(&self.replace_error);
         Trash::new(move |item| {
+            let reason = replace_error.lock().map_err(|error| error.to_string())?;
+            if let Some(reason) = &*reason {
+                return Err(reason.clone());
+            }
             let name = item.file_name().unwrap_or_default();
             let mut replaced = replaced.lock().map_err(|error| error.to_string())?;
             replaced.push(name.into());

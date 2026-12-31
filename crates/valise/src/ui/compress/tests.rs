@@ -90,6 +90,27 @@ fn an_existing_archive_is_a_question(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_volume_without_a_trash_needs_a_second_permission(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    let path = folder.path().join("trip.zip");
+    fs::write(&path, "old").unwrap();
+    *window.desktop.replace_error.lock().unwrap() = Some("The volume has no trash.".to_owned());
+    for answer in ["enter", "escape"] {
+        window.click("create");
+        window.click("confirm");
+        assert!(window.has_dialog());
+        // The first focus is on "Cancel".
+        window.press(answer);
+        assert!(!window.has_dialog());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
+    window.click("create");
+    window.click("confirm");
+    window.click("confirm");
+    assert_eq!(files(&path).len(), 2);
+}
+
+#[gpui_kit::test]
 fn the_permission_to_replace_belongs_to_one_file(cx: &mut TestAppContext) {
     let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
     let path = folder.path().join("trip.zip");

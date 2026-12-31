@@ -100,6 +100,9 @@ pub struct ExtractOptions {
     /// The place for the items that [`ConflictPolicy::Replace`] replaces. Without it, the
     /// extraction replaces no item, and returns [`Error::NotReplaced`].
     pub trash: Option<Trash>,
+    /// The existing items that Valise deletes if they cannot move to the trash. Ask the
+    /// user after [`Error::NotReplaced`], and pass the items of the error.
+    pub may_delete: Vec<PathBuf>,
     /// Whether the extraction contains the files that macOS made for its own use, such
     /// as "`__MACOSX`". An item in [`Selection::Items`] is always part of it.
     pub includes_mac_metadata: bool,
@@ -339,7 +342,7 @@ impl Archive {
             }
             placed.items.push((item.clone(), path));
         }
-        moves.trash_replaced(options.trash.as_ref())?;
+        moves.trash_replaced(options.trash.as_ref(), &options.may_delete)?;
         moves.finish();
         Ok(placed)
     }
