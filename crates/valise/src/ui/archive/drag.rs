@@ -104,6 +104,10 @@ impl ArchiveView {
 
     /// Hands the selected items to macOS after the pointer left the window.
     pub(super) fn drag_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The Finder must not get other names than the ones that the user selected.
+        if self.decoding.is_some() {
+            return;
+        }
         let mut ids = self.selected_tops();
         let Some(content) = self.content().cloned() else {
             return;

@@ -449,7 +449,8 @@ impl ArchiveView {
 
     /// Extracts the selection, or everything. `asks` lets the user select a folder.
     fn extract(&mut self, asks: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy() {
+        // The disk must not get other names than the ones that the user selected.
+        if self.is_busy() || self.decoding.is_some() {
             return;
         }
         // The identifiers of the items belong to this list. The window can show another

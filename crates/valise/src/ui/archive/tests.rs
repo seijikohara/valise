@@ -637,3 +637,40 @@ fn the_keys_of_the_window_work_after_a_failed_reload(cx: &mut TestAppContext) {
     window.cx.run_until_parked();
     assert!(window.cx.windows().is_empty());
 }
+
+#[gpui_kit::test]
+fn no_item_leaves_the_archive_while_the_names_change(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    window.press("down");
+    let view = window.view.clone();
+    window.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            // The names with the new encoding arrive after the end of the function.
+            view.set_encoding(NameEncoding::Cp437, window, cx);
+            view.extract(false, window, cx);
+            view.drag_out(window, cx);
+        });
+    });
+    window.settle();
+    assert_eq!(names(folder.path()), ["a.zip"]);
+    assert!(window.dragged().is_empty());
+    // The disk gets the names of the window.
+    assert_eq!(window.encoding(), NameEncoding::Cp437);
+    let name = window.read(|view, _| {
+        let listing = view.listing().unwrap();
+        listing.entry(view.list.order[0]).name.clone()
+    });
+    window.press("cmd-e");
+    assert!(folder.path().join(name).exists());
+}
+
+/// Returns the names in a folder.
+fn names(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).unwrap();
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
