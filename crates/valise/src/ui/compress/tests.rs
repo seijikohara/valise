@@ -282,3 +282,19 @@ fn the_window_has_the_height_of_its_content(cx: &mut TestAppContext) {
     window.settle();
     assert!(height(&mut window) < before);
 }
+
+#[gpui_kit::test]
+fn a_held_return_in_the_commands_creates_no_archive(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    window.press("cmd-k");
+    window.input("larger text");
+    window.press_down("enter");
+    // The name has the focus again.
+    assert!(!window.has_dialog());
+    assert_eq!(window.focused_role().as_deref(), Some("TextInput"));
+    window.repeat("enter");
+    window.release("enter");
+    assert!(window.read(|view, _| view.is_editing()));
+    window.press("enter");
+    assert!(folder.path().join("trip.zip").exists());
+}
