@@ -107,7 +107,8 @@ Valise extracts an ordinary file with a name such as `._a.txt` in both states, b
 
 - **ZIP and tar:** The list shows the ordinary file, unless the file is encrypted.
 - **Other formats and encrypted files:** The list hides the file until you show the metadata. After the extraction, a message shows the number of hidden ordinary files.
-- **exFAT and FAT:** On a volume with exFAT or FAT, Valise [refuses the file](#what-valise-does-not-extract) if `a.txt` exists in the same folder, or if the archive has the download mark.
+- **Selected items:** If you extract only some items, Valise leaves out the hidden files next to the items. If you select `a.txt`, and the hidden file `._a.txt` is an ordinary file, a message shows the number of omitted files.
+- **exFAT and FAT:** Valise [refuses the file](#what-valise-does-not-extract) in two cases. The file `a.txt` exists in the same folder, or the archive has the download mark.
 
 ### The details and the preview
 

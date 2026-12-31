@@ -155,6 +155,10 @@ pub struct Extraction {
     /// The new files that [`Entry::is_mac_metadata`] describes as metadata because of their
     /// names. Only the extraction found that they are ordinary files.
     pub hidden_files: Vec<PathBuf>,
+    /// The paths in the archive of similar files next to the items in [`Selection::Items`]. They
+    /// are no part of the selection, so the extraction left them out. The list contains only
+    /// the files that the extraction read, because they could have been metadata of an item.
+    pub left_out_files: Vec<String>,
 }
 
 /// An item that Valise did not extract.
@@ -304,6 +308,7 @@ impl Archive {
             quarantine,
             metadata,
             hidden_files,
+            left_out_files,
             ..
         } = writer;
         tops.sort_unstable();
@@ -340,6 +345,7 @@ impl Archive {
         result.refused = refused;
         result.renamed = final_paths(&renamed, &placed);
         result.hidden_files = final_paths(&hidden_files, &placed);
+        result.left_out_files = left_out_files;
         result.files = files;
         result.bytes = bytes;
         result.items = placed.into_iter().map(|(_, path)| path).collect();
@@ -497,6 +503,8 @@ struct StagingWriter<'a> {
     ordinary: HashSet<EntryId>,
     /// The new paths of the files in `ordinary`.
     hidden_files: Vec<PathBuf>,
+    /// See [`Extraction::left_out_files`].
+    left_out_files: Vec<String>,
     /// The hidden folder of the extraction.
     staging: PathBuf,
     /// The folder that receives the new items at the end.
@@ -635,6 +643,7 @@ impl<'a> StagingWriter<'a> {
             suspect_folders: HashMap::new(),
             ordinary: HashSet::new(),
             hidden_files: Vec::new(),
+            left_out_files: Vec::new(),
             staging: staging.path().to_owned(),
             destination: destination.to_owned(),
             has_companions: None,
@@ -828,7 +837,7 @@ impl<'a> StagingWriter<'a> {
                     }
                     (None, None) if metadata.contains_key(&id) => {
                         let owner = metadata.get(&id).copied();
-                        self.write_metadata(owner, data, &mut buffer, &mut meter)
+                        self.write_metadata(id, owner, data, &mut buffer, &mut meter)
                     }
                     (None, None) => read_target(data, control).map(|target| {
                         link_targets.insert(id, target);
@@ -888,7 +897,7 @@ impl<'a> StagingWriter<'a> {
         };
         let mut data = start.followed_by(data);
         if start.is_apple_double() && paths.is_empty() {
-            return self.write_metadata(suspect.owner, &mut data, buffer, meter);
+            return self.write_metadata(id, suspect.owner, &mut data, buffer, meter);
         }
         if !start.is_apple_double() {
             let name = Path::new(&self.archive.entry(id).name);
@@ -927,10 +936,11 @@ impl<'a> StagingWriter<'a> {
         self.files += 1;
     }
 
-    /// Writes metadata into its own file. Ignores an item with another content, and metadata
-    /// without an owner. A damage of the metadata does not end the extraction.
+    /// Writes metadata into its own file. Only notes an item with another content, and ignores
+    /// metadata without an owner. A damage of the metadata does not end the extraction.
     fn write_metadata(
         &mut self,
+        id: EntryId,
         owner: Option<EntryId>,
         data: &mut Data<'_>,
         buffer: &mut [u8],
@@ -970,10 +980,12 @@ impl<'a> StagingWriter<'a> {
             file.write_all(&buffer[..count])
                 .map_err(Error::file(&path))?;
         }
-        if let Some(owner) = owner
-            && (is_damaged || start.is_apple_double())
-        {
-            self.metadata.files.insert(owner, path);
+        if let Some(owner) = owner {
+            if is_damaged || start.is_apple_double() {
+                self.metadata.files.insert(owner, path);
+            } else {
+                self.left_out_files.push(self.archive.entry_path(id));
+            }
         }
         Ok(())
     }

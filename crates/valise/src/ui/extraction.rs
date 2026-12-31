@@ -332,6 +332,14 @@ fn exceptions(extraction: &Extraction) -> Option<String> {
     if hidden > 0 {
         texts.push(hidden_title(hidden) + ".");
     }
+    let left_out = extraction.left_out_files.len();
+    if left_out > 0 {
+        texts.push(format!(
+            "The selection does not include {} with a name such as “._a.txt”. To select hidden \
+             files, show the Mac metadata in the list.",
+            format::count(left_out, "hidden file")
+        ));
+    }
     (!texts.is_empty()).then(|| texts.join(" "))
 }
 
@@ -382,6 +390,9 @@ mod tests {
             text.contains("hides 1 extracted file with a name"),
             "{text}"
         );
+        extraction.left_out_files = vec!["._d".into(), "._e".into()];
+        let text = exceptions(&extraction).unwrap();
+        assert!(text.contains("not include 2 hidden files"), "{text}");
     }
 
     #[test]

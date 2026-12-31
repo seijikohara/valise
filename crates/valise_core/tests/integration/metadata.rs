@@ -452,6 +452,49 @@ fn an_extraction_loses_no_ordinary_file_with_the_name_of_metadata() {
     }
 }
 
+#[test]
+fn a_selection_names_the_ordinary_files_next_to_its_items() {
+    let files: [(&str, &[u8]); 6] = [
+        ("x", b"text"),
+        ("._x", NOTES),
+        ("d/y", b"text"),
+        ("d/._y", NOTES),
+        ("z", b"text"),
+        ("._z", APPLE_DOUBLE),
+    ];
+    for name in ["a.7z", "a.cpio"] {
+        let folder = folder();
+        let archive = open(&write_archive(folder.path(), name, &files));
+        let options = ExtractOptions {
+            mac_metadata: Some(functions()),
+            ..ExtractOptions::default()
+        };
+        let extract = |paths: &[&str]| {
+            let ids = paths.iter().map(|path| find(&archive, path)).collect();
+            let out = folder.path().join(paths.join(" ").replace('/', " "));
+            let selection = Selection::Items(ids);
+            let result = archive.extract(&selection, &out, &options, &Control::default());
+            (result.unwrap().left_out_files, tree(&out))
+        };
+        let (left_out, items) = extract(&["x", "d", "z"]);
+        assert_eq!(left_out, ["._x"], "{name}");
+        // The folder is complete.
+        assert_eq!(
+            items,
+            ["d/", "d/._y=notes", "d/y=text", "x=text", "z=text"],
+            "{name}"
+        );
+        assert_eq!(extract(&["d/y"]).0, ["d/._y"], "{name}");
+        // The user selected the file.
+        let (left_out, items) = extract(&["x", "._x"]);
+        assert!(left_out.is_empty(), "{name}: {left_out:?}");
+        assert_eq!(items, ["._x=notes", "x=text"], "{name}");
+        let out = folder.path().join("all");
+        let result = archive.extract(&Selection::All, &out, &options, &Control::default());
+        assert!(result.unwrap().left_out_files.is_empty(), "{name}");
+    }
+}
+
 fn items_at_top(folder: &Path) -> usize {
     fs::read_dir(folder).unwrap().count()
 }
