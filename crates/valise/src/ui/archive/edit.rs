@@ -105,9 +105,13 @@ impl ArchiveView {
         if changes.is_empty() {
             self.edit.clear();
         } else {
+            let path = changes.archive().path().to_owned();
             self.edit.changes = Some(changes);
-            if self.edit.mark.is_none() {
-                self.edit.mark = Some(mark_unsaved(window, cx));
+            let count = self.edit.count();
+            if let Some(mark) = &self.edit.mark {
+                mark.set_count(count);
+            } else {
+                self.edit.mark = Some(mark_unsaved(&path, count, window, cx));
             }
         }
         cx.notify();

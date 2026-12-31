@@ -46,6 +46,7 @@ Valise quits after you close the last window.
 If you close a window during an operation, Valise asks first. **Stop and close** ends the operation and removes the unfinished files.
 Valise also asks if you quit it during an operation, or if you log out. macOS then cancels the logout, so log out again after Valise has quit.
 Unsaved [changes of an archive](#change-an-archive) lead to the same questions.
+If you change an archive in another window during the question, Valise asks again after your answer.
 
 ## Look at the content
 
@@ -493,6 +494,7 @@ The text size applies to all windows. The keys <kbd>⌘+</kbd>, <kbd>⌘−</kbd
 Valise moves an archive to the Trash only if it extracted everything.
 If the archive cannot move to the Trash, a message shows the reason.
 The archive stays if you skipped an item, if Valise refused an item, or if the archive is damaged.
+An archive with unsaved [changes](#change-an-archive) also stays, because Valise needs the archive to save them.
 
 ### Compress
 

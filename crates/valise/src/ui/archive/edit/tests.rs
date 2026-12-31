@@ -6,11 +6,13 @@ use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use valise_core::{Archive, CreateFormat, CreateOptions, NameEncoding};
 
 use crate::{
-    testing::{TestWindow, archive_file_with, fixture, folder, open, write},
+    settings::Values,
+    testing::{TestWindow, archive_file, archive_file_with, fixture, folder, open, write},
     ui::archive::{
         ArchiveView,
         tests::{ITEMS, open_encrypted, open_file, open_items},
     },
+    work::QuitQuestion,
 };
 
 /// Returns the paths of the files in an archive.
@@ -255,6 +257,59 @@ fn nothing_loses_the_changes_without_a_question(cx: &mut TestAppContext) {
     window.cx.update(|window, cx| window.click("confirm", cx));
     window.cx.run_until_parked();
     assert!(window.cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn an_archive_with_unsaved_changes_stays_after_an_extraction(cx: &mut TestAppContext) {
+    let folder = folder();
+    let path = archive_file(folder.path(), "trip.zip", ITEMS);
+    let values = Values {
+        moves_to_trash: true,
+        ..Values::default()
+    };
+    let mut window = TestWindow::open(values, cx, |window, cx| {
+        ArchiveView::new(path.clone(), window, cx)
+    });
+    window.press("end cmd-backspace escape cmd-e");
+    assert!(folder.path().join("trip/plan.txt").exists());
+    assert!(window.desktop.trash.borrow().is_empty());
+    assert_eq!(window.notices(), 1);
+    window.press("cmd-s");
+    assert_eq!(window.change_count(), 0);
+    assert_eq!(paths(&open(&path)).len(), ITEMS.len() - 1);
+    // The next complete extraction moves the saved archive.
+    window.press("cmd-e");
+    window.click("keep-both");
+    assert_eq!(*window.desktop.trash.borrow(), [path]);
+}
+
+#[gpui_kit::test]
+fn changes_after_the_question_are_another_question(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    let quit = QuitQuestion::default();
+    window.cx.update(|_, cx| quit.follow(cx));
+    window.press("end cmd-backspace");
+    assert!(!quit.can_quit());
+    window.settle();
+    // Another window can still change its archive during the question.
+    window.add(vec![folder.path().join("map.pdf")]);
+    window.click("confirm");
+    assert!(window.has_dialog(), "the user knows only one change");
+    window.click("cancel");
+    assert_eq!(window.change_count(), 2);
+
+    assert!(!quit.can_quit());
+    window.settle();
+    let view = window.view.clone();
+    window.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.change(window, cx, |changes| changes.discard_addition(0));
+        });
+    });
+    window.settle();
+    window.click("confirm");
+    assert!(!window.has_dialog());
+    assert!(quit.can_quit(), "the user already answered");
 }
 
 #[gpui_kit::test]
