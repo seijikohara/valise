@@ -8,7 +8,10 @@ use std::{
 
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, Render, TestAppContext, VisualTestContext,
-    Window, base::Root, component::WindowExt as _, test::TestWindowExt as _,
+    Window,
+    base::Root,
+    component::WindowExt as _,
+    test::{TestEventExt as _, TestWindowExt as _},
 };
 use tempfile::TempDir;
 use valise_core::{Archive, Control, CreateOptions, OpenOptions, Trash, create};
@@ -125,6 +128,21 @@ impl<V: Render> TestWindow<V> {
             self.cx.update(|window, cx| window.press(key, cx));
             self.settle();
         }
+    }
+
+    /// Holds a key until it repeats.
+    pub fn hold(&mut self, key: &str) {
+        const REPETITIONS: usize = 3;
+        for repetition in 0..=REPETITIONS {
+            self.cx
+                .update(|window, cx| window.key_down(key, repetition > 0, cx));
+            self.settle();
+        }
+    }
+
+    pub fn release(&mut self, key: &str) {
+        self.cx.update(|window, cx| window.key_up(key, cx));
+        self.settle();
     }
 
     pub fn input(&mut self, text: &str) {

@@ -12,7 +12,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _, ToggleGroup},
+        button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
         dialog::{DialogEntrance, DialogFooter},
         h_flex,
@@ -214,7 +214,6 @@ impl SettingsView {
             "Archives from the Finder",
             OPENINGS,
             values.on_open,
-            cx,
             |on_open, _, cx| Settings::update(cx, |values| values.on_open = on_open),
         );
         let view = cx.entity();
@@ -223,7 +222,6 @@ impl SettingsView {
             "Extract to",
             DESTINATIONS,
             values.destination,
-            cx,
             move |destination, window, cx| {
                 // This choice needs a folder first.
                 if destination == Destination::Folder && Settings::get(cx).folder.is_none() {
@@ -291,7 +289,6 @@ impl SettingsView {
             "Format",
             CreateFormat::ALL.map(|format| (format, format_label(format))),
             values.format,
-            cx,
             |format, _, cx| Settings::update(cx, |values| values.format = format),
         );
         let levels = select_value(
@@ -299,7 +296,6 @@ impl SettingsView {
             "Compression",
             LEVELS.map(|level| (level, level_label(level))),
             values.level,
-            cx,
             |level, _, cx| Settings::update(cx, |values| values.level = level),
         );
         v_flex()
@@ -488,16 +484,14 @@ fn select_value<T: Copy + PartialEq + 'static, const N: usize>(
     label: &'static str,
     options: [(T, &'static str); N],
     selected: T,
-    cx: &App,
     on_change: impl Fn(T, &mut Window, &mut App) + 'static,
-) -> ToggleGroup {
+) -> impl IntoElement {
     choice(
         id,
         label,
         options.map(|(_, label)| label),
         options.iter().position(|(value, _)| *value == selected),
         false,
-        cx,
         move |index, window, cx| on_change(options[index].0, window, cx),
     )
 }

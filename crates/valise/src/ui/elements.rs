@@ -3,18 +3,18 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, Div, ElementId, FontFeatures, ParentElement as _, SharedString, Styled as _, Window,
+    App, Div, ElementId, FontFeatures, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Icon, Sizable as _,
         alert::{Alert, AlertVariant},
-        button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+        button::{Button, ButtonVariants as _},
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
         h_flex,
+        radio::{Radio, RadioGroup},
         spinner::Spinner,
     },
-    div,
-    prelude::FluentBuilder as _,
-    relative,
+    div, relative,
 };
 
 use crate::{
@@ -110,40 +110,34 @@ pub fn icon_button(
 }
 
 /// Lets the user select one of a few options. The function gets the position of the
-/// new one.
+/// new one. An arrow key selects the next option at once.
 pub fn choice(
     id: &'static str,
     label: &'static str,
     options: impl IntoIterator<Item = &'static str>,
     selected: Option<usize>,
     is_disabled: bool,
-    cx: &App,
     on_change: impl Fn(usize, &mut Window, &mut App) + 'static,
-) -> ToggleGroup {
+) -> impl IntoElement {
     let options = options.into_iter().enumerate();
-    ToggleGroup::new(id)
-        .segmented()
-        .single()
-        .small()
-        .outline()
-        .disabled(is_disabled)
-        .accessibility_label(label)
+    let group = RadioGroup::horizontal(id)
+        .gap_x_4()
+        .gap_y_1p5()
         .children(options.map(|(index, option)| {
-            let is_selected = selected == Some(index);
-            Toggle::new((id, index))
+            Radio::new((id, index))
+                .small()
+                .text_size(BODY)
                 .label(option)
-                .checked(is_selected)
-                .px_2p5()
-                .when(is_selected, |this| {
-                    this.bg(cx.theme().primary.opacity(0.18)).font_medium()
-                })
         }))
-        .on_click(move |states, window, cx| {
-            // A click on the selected option leaves no option.
-            if let Some(index) = states.iter().position(|is_checked| *is_checked) {
-                on_change(index, window, cx);
-            }
-        })
+        .selected_index(selected)
+        .disabled(is_disabled)
+        .on_change(move |index, window, cx| on_change(*index, window, cx));
+    // The component `RadioGroup` has no name for VoiceOver.
+    div()
+        .id(SharedString::from(format!("{id}-options")))
+        .role(Role::Group)
+        .aria_label(label)
+        .child(group)
 }
 
 /// Gives all digits the same width, so that numbers in a column are easy to

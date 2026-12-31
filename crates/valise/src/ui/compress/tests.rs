@@ -4,7 +4,7 @@ use std::fs;
 
 use gpui_kit::TestAppContext;
 use tempfile::TempDir;
-use valise_core::CreateFormat;
+use valise_core::{CreateFormat, Level};
 
 use super::*;
 use crate::{
@@ -70,6 +70,53 @@ fn the_choices_change_the_archive(cx: &mut TestAppContext) {
     let path = folder.path().join("trip.7z");
     assert_eq!(files(&path), ["trip/plan.txt"]);
     assert!(open(&path).is_encrypted());
+}
+
+#[gpui_kit::test]
+fn the_arrows_select_a_choice(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    // The first focus is in the name, and the next one on the button for the folder.
+    window.press("tab tab right right right left");
+    assert_eq!(window.read(|view, _| view.form.format), CreateFormat::TarGz);
+    window.press("tab right");
+    assert_eq!(window.read(|view, _| view.form.level), Level::Best);
+}
+
+#[gpui_kit::test]
+fn the_user_selects_the_size_of_the_parts(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    let size = |window: &TestWindow<CompressView>| {
+        window.read(|view, _| (view.form.problem(), view.form.options().part_size))
+    };
+    window.click("split");
+    window.press("down enter");
+    assert_eq!(size(&window), (None, Some(25_000_000)));
+    window.click("split");
+    window.press("end enter");
+    assert!(window.read(|view, _| view.form.problem().is_some()));
+    // The field for the size has the focus.
+    window.input("7");
+    assert_eq!(size(&window), (None, Some(7_000_000)));
+    window.click("split");
+    window.press("home enter");
+    assert_eq!(size(&window), (None, None));
+}
+
+#[gpui_kit::test]
+fn a_held_return_only_selects_the_size(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    window.click("split");
+    window.press("end enter");
+    window.input("7");
+    window.click("split");
+    window.press("home enter");
+    window.click("split");
+    window.press("end");
+    window.hold("enter");
+    window.read(|view, _| assert!(view.is_editing()));
+    window.release("enter");
+    window.press("enter");
+    assert!(folder.path().join("trip.zip").exists());
 }
 
 #[gpui_kit::test]

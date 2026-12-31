@@ -11,10 +11,11 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
     SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, StyledExt as _,
+        ActiveTheme as _, Disableable as _, Icon, IndexPath, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{InputEvent, InputState},
+        select::{SelectEvent, SelectState},
         v_flex,
     },
     div,
@@ -33,7 +34,7 @@ use crate::{
     actions::dispatch,
     assets::IconName,
     desktop, format,
-    model::compression::Form,
+    model::compression::{Form, Split},
     settings::Settings,
     theme::{BODY, TITLE, TITLE_BAR_HEIGHT, scaled},
     windows,
@@ -56,6 +57,9 @@ pub struct CompressView {
     /// What the archive will contain. `None` means that the app still counts.
     survey: Option<Result<Survey, Error>>,
     state: State,
+    /// Whether the key that selected the size of the parts is still down. Its repetitions
+    /// arrive in the field for another size, and must not start the work.
+    is_key_down: bool,
     /// The size of the window for the content in the last drawing.
     size: Size<Pixels>,
     _surveying: Option<Work>,
@@ -67,6 +71,7 @@ struct Inputs {
     name: Entity<InputState>,
     password: Entity<InputState>,
     repeated: Entity<InputState>,
+    split: Entity<SelectState<Vec<&'static str>>>,
     part_size: Entity<InputState>,
 }
 
@@ -96,13 +101,29 @@ impl CompressView {
                     .masked(true)
                     .placeholder("The same password again")
             }),
+            split: cx.new(|cx| {
+                let position = Split::ALL.iter().position(|split| *split == form.split);
+                let labels = Split::ALL.map(Split::label).to_vec();
+                SelectState::new(labels, position.map(IndexPath::new), window, cx)
+            }),
             part_size: cx.new(|cx| InputState::new(window, cx).placeholder("Size")),
         };
         inputs.name.update(cx, |name, cx| {
             name.focus(window, cx);
             name.select_all(window, cx);
         });
-        let mut subscriptions = vec![windows::follow_appearance(window, cx)];
+        let mut subscriptions = vec![
+            windows::follow_appearance(window, cx),
+            cx.subscribe_in(&inputs.split, window, |this, _, event, window, cx| {
+                let SelectEvent::Confirm(label) = event;
+                let split = Split::ALL
+                    .into_iter()
+                    .find(|split| Some(split.label()) == *label);
+                if let Some(split) = split {
+                    this.select_split(split, window, cx);
+                }
+            }),
+        ];
         for input in [
             &inputs.name,
             &inputs.password,
@@ -112,6 +133,7 @@ impl CompressView {
             subscriptions.push(
                 cx.subscribe_in(input, window, |this, _, event, window, cx| match event {
                     InputEvent::Change => this.read_inputs(cx),
+                    InputEvent::PressEnter { .. } if this.is_key_down => {}
                     InputEvent::PressEnter { .. } => this.start(None, window, cx),
                     InputEvent::Focus | InputEvent::Blur => {}
                 }),
@@ -123,6 +145,7 @@ impl CompressView {
             inputs,
             survey: None,
             state: State::Editing { error: None },
+            is_key_down: false,
             size: size(px(WIDTH), px(INITIAL_HEIGHT)),
             _surveying: None,
             _subscriptions: subscriptions,
@@ -164,6 +187,16 @@ impl CompressView {
             self.look_at_items(window, cx);
         }
         cx.notify();
+    }
+
+    fn select_split(&mut self, split: Split, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(|form| form.split = split, window, cx);
+        if split == Split::Other {
+            self.is_key_down = window.last_input_was_keyboard();
+            self.inputs
+                .part_size
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
     /// Counts the files, and checks their names.
@@ -537,6 +570,7 @@ impl Render for CompressView {
                 .inset_0(),
             );
         chrome::frame(&self.focus, cx)
+            .capture_key_up(cx.listener(|this, _, _, _| this.is_key_down = false))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.receive(paths.paths(), window, cx);
             }))

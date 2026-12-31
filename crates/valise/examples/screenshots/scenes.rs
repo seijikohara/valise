@@ -178,8 +178,21 @@ pub const OTHER: &[(&str, Draw)] = &[
         let mut scene = compress(home, values, appearance)?;
         scene.click("protect")?;
         scene.press("k y o t o")?;
-        scene.click(("split", 5_usize))?;
+        scene.click("split")?;
+        scene.press("end enter")?;
         scene.picture()
+    }),
+    ("other-compress-sizes", |home, appearance| {
+        let mut scene = compress(home, Values::default(), appearance)?;
+        scene.click("split")?;
+        scene.picture()
+    }),
+    ("other-compress-empty", |_, appearance| {
+        let size = size(px(compress::WIDTH), px(compress::INITIAL_HEIGHT));
+        Scene::open(Values::default(), size, appearance, |window, cx| {
+            CompressView::new(Vec::new(), window, cx)
+        })?
+        .picture()
     }),
     ("other-compress-issues", |home, appearance| {
         let mut scene = compress(home, Values::default(), appearance)?;
