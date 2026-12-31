@@ -304,7 +304,7 @@ The menu **Archive** and the menu of an item, which opens with <kbd>Control</kbd
 | tar, tar.gz, tar.xz, and tar.zst | Valise compresses the whole archive again |
 
 - **Password:** Added files get the password of the archive. Valise asks for the password before it saves an encrypted archive.
-- **Metadata of the Mac:** Added files keep their Finder tags and other attributes only if the archive already contains metadata of the Mac.
+- **Metadata of the Mac:** Added files keep their Finder tags and other attributes only if the archive already contains metadata of the Mac. The metadata of an existing item follows its new name or its removal. A file with a name such as `._a.txt` and other content does not change.
 - **Signed packages:** A change breaks the signature of a signed package, such as an `.apk` file.
 
 ### Archives that Valise cannot change

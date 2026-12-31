@@ -1,10 +1,14 @@
 //! Decides what happens to each record of an archive.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use super::Changes;
 use crate::{
-    Archive, EntryId, Error,
+    Archive, Control, EntryId, Error,
+    format::{Flow, Wanted},
     mac_metadata::{self, FOLDER as METADATA_FOLDER, item_name},
     safety::split_path,
     tree::{RawName, Record, RecordKind, to_nfc},
@@ -42,9 +46,14 @@ pub struct Plan<'a> {
 pub type Description = (String, &'static str, Option<u64>);
 
 impl<'a> Plan<'a> {
-    pub fn new(changes: &'a Changes) -> Result<Self, Error> {
+    /// The password lets the function read the metadata of the Mac.
+    pub fn new(
+        changes: &'a Changes,
+        password: Option<&str>,
+        control: &Control,
+    ) -> Result<Self, Error> {
         let archive = changes.archive();
-        let states = states(changes)?;
+        let states = states(changes, password, control)?;
         let outcomes =
             archive
                 .owners()
@@ -169,7 +178,11 @@ impl<'a> Plan<'a> {
 }
 
 /// Finds the new state of each item. A folder always stands before its content.
-fn states(changes: &Changes) -> Result<Vec<State>, Error> {
+fn states(
+    changes: &Changes,
+    password: Option<&str>,
+    control: &Control,
+) -> Result<Vec<State>, Error> {
     let archive = changes.archive();
     let mut states: Vec<State> = Vec::with_capacity(archive.entries().len());
     for id in archive.ids() {
@@ -192,7 +205,7 @@ fn states(changes: &Changes) -> Result<Vec<State>, Error> {
         };
         states.push(state);
     }
-    follow_metadata(changes, &mut states);
+    follow_metadata(changes, &mut states, password, control)?;
     for state in &states {
         if let State::Moved(path) = state
             && split_path(path).is_err()
@@ -205,11 +218,19 @@ fn states(changes: &Changes) -> Result<Vec<State>, Error> {
 
 /// Moves and removes the metadata of the Mac together with its item. The user can hide the
 /// metadata, and would not know that it stays.
-fn follow_metadata(changes: &Changes, states: &mut [State]) {
+fn follow_metadata(
+    changes: &Changes,
+    states: &mut [State],
+    password: Option<&str>,
+    control: &Control,
+) -> Result<(), Error> {
     let archive = changes.archive();
     let is_changed = |id: EntryId| changes.is_removed(id) || changes.new_name(id).is_some();
-    for (owner, item) in mac_metadata::find(archive) {
-        if is_changed(item) {
+    let mut found = mac_metadata::find(archive);
+    found.retain(|owner, item| !is_changed(*item) && states[owner.index()] != State::Same);
+    let metadata = apple_doubles(archive, found.values().copied(), password, control)?;
+    for (owner, item) in found {
+        if !metadata.contains(&item) {
             continue;
         }
         let is_adjacent = archive.entry(item).parent == archive.entry(owner).parent;
@@ -248,6 +269,56 @@ fn follow_metadata(changes: &Changes, states: &mut [State]) {
                 };
             }
         }
+    }
+    Ok(())
+}
+
+/// Returns the items whose data has the format of the metadata. A user can give the name of
+/// such an item to an ordinary file, and an unreadable item can be such a file.
+fn apple_doubles(
+    archive: &Archive,
+    items: impl Iterator<Item = EntryId>,
+    password: Option<&str>,
+    control: &Control,
+) -> Result<HashSet<EntryId>, Error> {
+    let items: HashMap<usize, EntryId> = items
+        .filter_map(|id| {
+            let source = archive.entry(id).original.unwrap_or(id);
+            Some((archive.entry(source).record?, id))
+        })
+        .collect();
+    let mut found = HashSet::new();
+    if items.is_empty() {
+        return Ok(found);
+    }
+    let reader = archive.volumes().reader(control);
+    let mut wanted = Wanted::new(items.keys().copied());
+    let result = archive.visit(
+        reader,
+        &mut wanted,
+        password,
+        control,
+        false,
+        &mut |record, read| {
+            let mut start = [0; mac_metadata::MAGIC.len()];
+            let mut length = 0;
+            while length < start.len() {
+                match read(&mut start[length..]) {
+                    Ok(0) => break,
+                    Ok(count) => length += count,
+                    Err(Error::Damaged { .. } | Error::Unsupported(_)) => return Ok(Flow::Broken),
+                    Err(error) => return Err(error),
+                }
+            }
+            if start[..length] == mac_metadata::MAGIC {
+                found.insert(items[&record]);
+            }
+            Ok(Flow::Next)
+        },
+    );
+    match result {
+        Ok(()) | Err(Error::Damaged { .. } | Error::Unsupported(_)) => Ok(found),
+        Err(error) => Err(error),
     }
 }
 

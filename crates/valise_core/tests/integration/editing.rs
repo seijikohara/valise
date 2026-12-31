@@ -514,8 +514,15 @@ fn the_metadata_of_the_mac_follows_its_item() {
     for (name, before, after) in cases {
         let folder = folder();
         let path = folder.path().join(name);
-        let files: Vec<(&str, &[u8])> = before.iter().map(|name| (*name, &b"x"[..])).collect();
-        let records: Vec<_> = before.iter().map(|name| file(name, b"x")).collect();
+        let content = |name: &str| match name.contains("/._") {
+            true => &APPLE_DOUBLE[..],
+            false => &b"x"[..],
+        };
+        let files: Vec<_> = before.iter().map(|name| (*name, content(name))).collect();
+        let records: Vec<_> = before
+            .iter()
+            .map(|name| file(name, content(name)))
+            .collect();
         write(
             &path,
             if name == "a.zip" {
@@ -531,6 +538,61 @@ fn the_metadata_of_the_mac_follows_its_item() {
         changes.remove(find(&archive, "d/b"));
         save(&changes, &options(folder.path())).unwrap();
         assert_eq!(paths(&open(&path)), after, "{name}");
+    }
+}
+
+/// The start of a file with the metadata of another file.
+const APPLE_DOUBLE: [u8; 8] = [0, 5, 0x16, 7, 0, 2, 0, 0];
+
+#[test]
+fn an_ordinary_file_with_the_name_of_metadata_stays() {
+    let folder = folder();
+    let files: [(&str, &[u8]); 9] = [
+        ("__MACOSX/._d.txt", b"note 4"),
+        ("d.txt", b"d"),
+        ("._a.txt", b"note 1"),
+        ("a.txt", b"a"),
+        ("._b.txt", b"note 2"),
+        ("b.txt", b"b"),
+        ("._c.txt", b"\0\x05\x16"),
+        ("c.txt", b"c"),
+        ("e.txt", b"e"),
+    ];
+    for (name, data) in files {
+        write(&folder.path().join("in").join(name), data);
+    }
+    let items = fs::read_dir(folder.path().join("in")).unwrap();
+    let items: Vec<_> = items.map(|item| item.unwrap().path()).collect();
+    for format in [
+        CreateFormat::Zip,
+        CreateFormat::SevenZip,
+        CreateFormat::TarGz,
+    ] {
+        let name = format!("a.{}", format.extension());
+        let path = folder.path().join(&name);
+        let create_options = CreateOptions {
+            format,
+            exclusions: Vec::new(),
+            ..CreateOptions::default()
+        };
+        create(&items, &path, &create_options, &Control::default()).unwrap();
+        let archive = open(&path);
+        let mut changes = changes(&archive);
+        changes.rename(find(&archive, "a.txt"), "x.txt").unwrap();
+        for removed in ["b.txt", "c.txt", "d.txt"] {
+            changes.remove(find(&archive, removed));
+        }
+        save(&changes, &options(folder.path())).unwrap();
+        let archive = open(&path);
+        for (path, data) in [
+            ("__MACOSX/._d.txt", &b"note 4"[..]),
+            ("._a.txt", b"note 1"),
+            ("._b.txt", b"note 2"),
+            ("._c.txt", b"\0\x05\x16"),
+            ("x.txt", b"a"),
+        ] {
+            assert_eq!(read(&archive, path), data, "{name}: {path}");
+        }
     }
 }
 

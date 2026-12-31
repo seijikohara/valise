@@ -375,7 +375,7 @@ impl Changes {
             .canonicalize()
             .map_err(Error::file(volumes.first()))?;
         let create_options = self.create_options(options, control)?;
-        let plan = Plan::new(self)?;
+        let plan = Plan::new(self, create_options.password.as_deref(), control)?;
         let Sources {
             items: mut sources,
             left_out,
