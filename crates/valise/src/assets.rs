@@ -36,7 +36,6 @@ macro_rules! icons {
 
 icons![
     ALargeSmall,
-    Check,
     ChevronDown,
     ChevronRight,
     ChevronUp,

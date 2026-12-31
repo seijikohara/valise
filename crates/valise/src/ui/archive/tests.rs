@@ -337,16 +337,10 @@ fn the_list_has_the_focus_after_the_password(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_names_change_with_the_encoding(cx: &mut TestAppContext) {
     let folder = folder();
-    let path = folder.path().join("a.zip");
-    let (name, _, _) = encoding_rs::SHIFT_JIS.encode("京都旅行の写真の一覧.txt");
-    fs::write(&path, raw_zip(&name)).unwrap();
-    let mut window = open_file(path, cx);
+    let mut window = open_japanese(folder.path(), cx);
     assert_eq!(window.rows(), ["京都旅行の写真の一覧.txt"]);
     window.press("down");
-    window
-        .cx
-        .update(|window, cx| window.dispatch_action(Box::new(SelectEncoding), cx));
-    window.settle();
+    window.show_encodings();
     window.click(("encoding", 6_usize));
     let rows = window.rows();
     assert!(
@@ -356,6 +350,93 @@ fn the_names_change_with_the_encoding(cx: &mut TestAppContext) {
     // The selection of the user survives a new reading.
     window.press("cmd-r");
     assert_eq!(window.rows(), rows);
+}
+
+/// Opens an archive whose names are in Shift_JIS.
+fn open_japanese(folder: &Path, cx: &mut TestAppContext) -> TestWindow<ArchiveView> {
+    let path = folder.join("a.zip");
+    let (name, _, _) = encoding_rs::SHIFT_JIS.encode("京都旅行の写真の一覧.txt");
+    fs::write(&path, raw_zip(&name)).unwrap();
+    open_file(path, cx)
+}
+
+impl TestWindow<ArchiveView> {
+    fn show_encodings(&mut self) {
+        self.cx
+            .update(|window, cx| window.dispatch_action(Box::new(SelectEncoding), cx));
+        self.settle();
+    }
+
+    fn encoding(&self) -> NameEncoding {
+        self.read(|view, _| view.listing().unwrap().archive().encoding().unwrap())
+    }
+}
+
+#[gpui_kit::test]
+fn the_arrows_compare_the_encodings(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    window.show_encodings();
+    let names = window.accessible_names("RadioButton");
+    assert_eq!(names.len(), NameEncoding::ALL.len());
+    assert!(
+        names[1].ends_with("(Shift_JIS): 京都旅行の写真の一覧.txt"),
+        "{names:?}"
+    );
+    // One step leads to the current encoding. The list stays open while the names change.
+    window.press("tab");
+    assert_eq!(window.focused_role().as_deref(), Some("RadioButton"));
+    for (key, encoding) in [
+        ("down", NameEncoding::ALL[2]),
+        ("up", NameEncoding::ALL[1]),
+        ("up", NameEncoding::ALL[0]),
+    ] {
+        window.press(key);
+        assert_eq!(window.encoding(), encoding, "{key}");
+        assert!(window.has(("encoding", 0_usize)), "{key}");
+    }
+    window.press("escape");
+    assert!(!window.has(("encoding", 0_usize)));
+}
+
+#[gpui_kit::test]
+fn a_click_on_an_encoding_closes_the_list(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    // The second encoding is the current one.
+    for index in [1_usize, 6] {
+        window.show_encodings();
+        window.click(("encoding", index));
+        assert!(!window.has(("encoding", index)), "{index}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_last_selection_of_an_encoding_wins(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    let view = window.view.clone();
+    window.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            // The second selection arrives before the names have the first encoding.
+            view.set_encoding(NameEncoding::Cp437, window, cx);
+            view.set_encoding(NameEncoding::ShiftJis, window, cx);
+        });
+    });
+    window.settle();
+    assert_eq!(window.encoding(), NameEncoding::ShiftJis);
+}
+
+#[gpui_kit::test]
+fn the_unsaved_changes_keep_the_encoding(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    window.press("down cmd-backspace");
+    window.show_encodings();
+    window.press("tab down");
+    assert_eq!(window.encoding(), NameEncoding::ALL[1]);
+    assert_eq!(window.notices(), 1);
+    assert!(!window.has(("encoding", 0_usize)));
 }
 
 #[gpui_kit::test]
@@ -504,4 +585,199 @@ fn raw_zip(name: &[u8]) -> Vec<u8> {
     ]
     .concat();
     [file, directory, end].concat()
+}
+
+#[gpui_kit::test]
+fn a_held_shortcut_leaves_the_search_empty(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.press("cmd-f");
+    // The user releases the Command key first, so the letter repeats.
+    window.repeat("f");
+    window.release("f");
+    assert!(!window.read(|view, cx| view.is_searching(cx)));
+    window.hold("f");
+    assert_eq!(window.read(|view, cx| view.search.read(cx).value()), "ffff");
+}
+
+#[gpui_kit::test]
+fn a_second_return_after_stop_starts_no_extraction(cx: &mut TestAppContext) {
+    const MAX_STEPS: usize = 40;
+    let (folder, mut window) = open_items(cx);
+    window.cx.update(|window, cx| {
+        // The test of the archive waits until the end of the function.
+        window.press("cmd-t", cx);
+        let has_focus = (0..MAX_STEPS).any(|_| {
+            window.press("tab", cx);
+            window.find("stop").focused() == Some(true)
+        });
+        assert!(has_focus);
+        window.press("enter", cx);
+    });
+    window.settle();
+    assert!(!window.has("stop"));
+    // A complete test has a message.
+    assert_eq!(window.notices(), 0);
+    window.press("enter");
+    assert!(!folder.path().join("trip").exists());
+}
+
+#[gpui_kit::test]
+fn the_keys_of_the_window_work_after_a_failed_reload(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    fs::remove_file(folder.path().join("trip.zip")).unwrap();
+    window.press("cmd-r");
+    assert!(window.read(|view, _| matches!(view.state, State::Failed(_))));
+    window.press("cmd-,");
+    assert!(window.has_dialog());
+    window.press("escape");
+    window.cx.executor().advance_clock(Duration::from_secs(1));
+    window.settle();
+    // The window does not exist after the key.
+    window.cx.update(|window, cx| window.press("cmd-w", cx));
+    window.cx.run_until_parked();
+    assert!(window.cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn no_item_leaves_the_archive_while_the_names_change(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    window.press("down");
+    let view = window.view.clone();
+    window.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            // The names with the new encoding arrive after the end of the function.
+            view.set_encoding(NameEncoding::Cp437, window, cx);
+            view.extract(false, window, cx);
+            view.drag_out(window, cx);
+        });
+    });
+    window.settle();
+    assert_eq!(names(folder.path()), ["a.zip"]);
+    assert!(window.dragged().is_empty());
+    // The disk gets the names of the window.
+    assert_eq!(window.encoding(), NameEncoding::Cp437);
+    let name = window.read(|view, _| {
+        let listing = view.listing().unwrap();
+        listing.entry(view.list.order[0]).name.clone()
+    });
+    window.press("cmd-e");
+    assert!(folder.path().join(name).exists());
+}
+
+/// Returns the names in a folder.
+fn names(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).unwrap();
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+impl TestWindow<ArchiveView> {
+    /// Opens the menu of a row, and moves to an item with the key ↓.
+    fn open_menu(&mut self, row: usize, steps: usize) {
+        let row = self.read(|view, _| ("item", view.list.rows[row].id.index()));
+        self.cx.update(|window, cx| window.right_click(row, cx));
+        self.settle();
+        self.press(&"down ".repeat(steps));
+    }
+}
+
+#[gpui_kit::test]
+fn a_held_return_in_the_search_extracts_nothing(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.press("cmd-f");
+    window.input("plan");
+    window.hold("enter");
+    window.release("enter");
+    assert_eq!(window.rows(), ["plan.txt*"]);
+    assert_eq!(names(folder.path()), ["trip.zip"]);
+    // The next press extracts the result.
+    window.press("enter");
+    assert_eq!(names(folder.path()), ["plan.txt", "trip.zip"]);
+}
+
+#[gpui_kit::test]
+fn a_held_return_on_rename_extracts_nothing(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.open_menu(2, 4);
+    window.press_down("enter");
+    assert!(window.has_dialog());
+    window.repeat("enter");
+    window.release("enter");
+    assert_eq!(names(folder.path()), ["trip.zip"]);
+}
+
+#[gpui_kit::test]
+fn a_held_return_on_remove_extracts_nothing(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.open_menu(2, 5);
+    window.press_down("enter");
+    assert_eq!(window.read(|view, _| view.edit.count()), 1);
+    window.repeat("enter");
+    window.release("enter");
+    assert_eq!(names(folder.path()), ["trip.zip"]);
+}
+
+#[gpui_kit::test]
+fn the_menu_of_a_row_shows_the_key_return(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.open_menu(2, 1);
+    assert!(window.cx.debug_bounds("kbd:enter").is_some());
+    window.press("enter");
+    assert_eq!(names(folder.path()), ["plan.txt", "trip.zip"]);
+}
+
+#[gpui_kit::test]
+fn a_reload_closes_the_list_of_the_encodings(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    window.show_encodings();
+    window.press("tab down");
+    assert!(window.has(("encoding", 0_usize)));
+    window.press("cmd-r");
+    assert!(window.read(|view, _| view.listing().is_some()));
+    assert!(!window.has(("encoding", 0_usize)));
+}
+
+#[gpui_kit::test]
+fn the_list_keeps_the_focus_during_a_reload(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.press("down cmd-r");
+    assert_eq!(window.focused_role().as_deref(), Some("List"));
+    window.press("down");
+    assert_eq!(window.rows(), ["trip", "photos*", "plan.txt"]);
+}
+
+#[gpui_kit::test]
+fn the_arrows_start_in_the_list_after_the_password(cx: &mut TestAppContext) {
+    for key in ["down", "up"] {
+        let mut window = open_file(fixture("encrypted-names.7z"), cx);
+        window.input("12345678");
+        window.press("enter");
+        window.press(key);
+        assert_eq!(window.rows(), ["bar.txt*"], "{key}");
+        assert_eq!(window.focused_role().as_deref(), Some("List"), "{key}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_arrows_stay_in_a_field(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.press("end");
+    for field in ["f2", "cmd-f"] {
+        window.press(field);
+        window.press("up down up");
+        assert_eq!(
+            window.focused_role().as_deref(),
+            Some("TextInput"),
+            "{field}"
+        );
+        assert_eq!(window.rows(), ["trip", "photos", "plan.txt*"], "{field}");
+        window.press("escape");
+        window.cx.executor().advance_clock(Duration::from_secs(1));
+        window.settle();
+    }
 }

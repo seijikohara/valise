@@ -2,26 +2,20 @@
 
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window,
+    Subscription, Window,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+        Disableable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::DialogEntrance,
-        h_flex,
         input::{Input, InputEvent, InputState},
-        v_flex,
     },
-    div,
-    prelude::FluentBuilder as _,
 };
 use valise_core::EntryId;
 
 use super::ArchiveView;
 use crate::{
-    assets::IconName,
     format,
-    theme::CAPTION,
-    ui::{dialogs::dialog_width, elements::caption},
+    ui::{dialogs::dialog_width, elements::field_with_button},
 };
 
 const WIDTH: f32 = 440.;
@@ -60,42 +54,17 @@ impl NameForm {
 impl Render for NameForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_empty = self.input.read(cx).value().is_empty();
-        v_flex()
-            .w_full()
-            .gap_1p5()
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.input).aria_label("Name")),
-                    )
-                    .child(
-                        Button::new("rename")
-                            .primary()
-                            .label("Rename")
-                            .disabled(is_empty)
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                    ),
-            )
-            .map(|this| match &self.error {
-                Some(error) => this.child(
-                    h_flex()
-                        .items_start()
-                        .gap_1()
-                        .text_size(CAPTION)
-                        .text_color(cx.theme().red)
-                        .child(Icon::new(IconName::CircleAlert).xsmall())
-                        .child(div().flex_1().min_w_0().child(error.clone())),
-                ),
-                None => this.child(caption(
-                    "The archive stays the same until you save the changes",
-                    cx,
-                )),
-            })
+        let rename = Button::new("rename")
+            .primary()
+            .label("Rename")
+            .disabled(is_empty)
+            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+        field_with_button(
+            Input::new(&self.input).aria_label("Name"),
+            rename,
+            "The archive stays the same until you save the changes",
+            self.error.clone(),
+        )
     }
 }
 

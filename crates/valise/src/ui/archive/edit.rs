@@ -448,6 +448,7 @@ impl ArchiveView {
         let kept = Kept {
             open: paths(self.list.open.iter().copied().collect()),
             selected: paths(self.selected()),
+            has_focus: self.list.focus.is_focused(window),
         };
         let work = self.start_reading(self.password.clone(), Some(kept), window, cx);
         self.state = State::Reading {

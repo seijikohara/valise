@@ -15,7 +15,7 @@ use gpui_kit::{
     div, rems,
 };
 
-use super::{dialogs::dialog_width, elements::caption};
+use super::{dialogs::dialog_width, elements::caption, repeats::ignore_foreign_repeats};
 use crate::{actions::WINDOW_CONTEXT, assets::IconName, theme::BODY};
 
 const WIDTH: f32 = 600.;
@@ -254,7 +254,7 @@ impl Render for Palette {
             });
             CommandGroup::new().label(label).items(items)
         });
-        groups
+        let command = groups
             .fold(Command::new(&self.state), Command::group)
             .large()
             .bordered(false)
@@ -278,7 +278,8 @@ impl Render for Palette {
             })
             .on_confirm(move |path, window, cx| {
                 let _ = this.update(cx, |this, cx| this.confirm(path, window, cx));
-            })
+            });
+        ignore_foreign_repeats(div()).child(command)
     }
 }
 

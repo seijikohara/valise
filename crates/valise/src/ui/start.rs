@@ -7,18 +7,19 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Pixels, Render, Role, Size, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
+        empty::{Empty, EmptyContent, EmptyHeader, EmptyMedia},
         h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative, size,
+    px, size,
 };
 
 use super::{
     chrome,
-    elements::{caption, icon_button, quiet_icon},
+    elements::{caption, empty_description, icon_button, quiet_icon},
 };
 use crate::{
     actions::{CompressFiles, OpenArchive, WINDOW_CONTEXT, dispatch},
@@ -55,7 +56,7 @@ pub struct StartView {
     focus: FocusHandle,
     /// The archives that do not exist any more.
     missing: HashSet<PathBuf>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl StartView {
@@ -85,6 +86,7 @@ impl StartView {
                 windows::follow_appearance(window, cx),
                 cx.observe_global::<Settings>(|_, cx| cx.notify()),
                 windows::follow_text_size(window, cx, |_, scale| window_size(scale)),
+                chrome::keep_focus(window, cx, |this| &this.focus),
             ],
         }
     }
@@ -107,50 +109,7 @@ impl Render for StartView {
         chrome::frame(&self.focus, cx)
             .on_drop(|paths: &ExternalPaths, _, cx| windows::receive(paths.paths(), cx))
             .child(chrome::title_bar(cx).child(div()))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_center()
-                    .justify_center()
-                    .gap_4()
-                    .px_6()
-                    .child(render_case(cx))
-                    .child(
-                        div()
-                            .max_w(scaled(TEXT_WIDTH))
-                            .text_size(BODY)
-                            .line_height(relative(1.5))
-                            .text_center()
-                            .child("Drop an archive to see its content, or drop files to compress them"),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("open")
-                                    .primary()
-                                    .label("Open…")
-                                    .tooltip_with_action(
-                                        "Open an archive",
-                                        &OpenArchive,
-                                        Some(WINDOW_CONTEXT),
-                                    )
-                                    .on_click(dispatch(OpenArchive)),
-                            )
-                            .child(
-                                Button::new("compress")
-                                    .outline()
-                                    .label("Compress…")
-                                    .tooltip_with_action(
-                                        "Create an archive",
-                                        &CompressFiles,
-                                        Some(WINDOW_CONTEXT),
-                                    )
-                                    .on_click(dispatch(CompressFiles)),
-                            ),
-                    ),
-            )
+            .child(render_invitation(cx))
             .when(!rows.is_empty(), |this| {
                 this.child(
                     v_flex()
@@ -165,20 +124,49 @@ impl Render for StartView {
                         .child(v_flex().id("recent").role(Role::List).children(rows)),
                 )
             })
-            .child(chrome::drop_target("Open the archive, or compress the files", cx))
+            .child(chrome::drop_target(
+                "Open the archive, or compress the files",
+                cx,
+            ))
     }
+}
+
+/// Explains the two uses of the app.
+fn render_invitation(cx: &App) -> Empty {
+    let text = "Drop an archive to see its content, or drop files to compress them";
+    let open = Button::new("open")
+        .primary()
+        .label("Open…")
+        .tooltip_with_action("Open an archive", &OpenArchive, Some(WINDOW_CONTEXT))
+        .on_click(dispatch(OpenArchive));
+    let compress = Button::new("compress")
+        .outline()
+        .label("Compress…")
+        .tooltip_with_action("Create an archive", &CompressFiles, Some(WINDOW_CONTEXT))
+        .on_click(dispatch(CompressFiles));
+    Empty::new()
+        .min_h_0()
+        .py_0()
+        .header(
+            EmptyHeader::new()
+                .max_w(scaled(TEXT_WIDTH))
+                .media(EmptyMedia::new().child(render_case(cx)))
+                .description(empty_description(text)),
+        )
+        .content(EmptyContent::new().child(h_flex().gap_2().child(open).child(compress)))
 }
 
 /// Draws a case that is full of colored blocks, in the way of the band.
 fn render_case(cx: &App) -> impl IntoElement + use<> {
     let line = cx.theme().muted_foreground;
+    let radius = cx.theme().radius_tokens();
     v_flex()
         .items_center()
         .child(
             div()
                 .w(px(56.))
                 .h(px(12.))
-                .rounded_t(px(6.))
+                .rounded_t(radius.md)
                 .border_2()
                 .border_b_0()
                 .border_color(line),
@@ -187,58 +175,92 @@ fn render_case(cx: &App) -> impl IntoElement + use<> {
             h_flex()
                 .p(px(6.))
                 .gap(px(2.))
-                .rounded(px(10.))
+                .rounded(radius.lg)
                 .border_2()
                 .border_color(line)
                 .children(SEGMENTS.map(|(content, width)| {
                     div()
                         .w(px(width))
                         .h(px(36.))
-                        .rounded(px(4.))
+                        .rounded(radius.sm)
                         .bg(content_color(content, cx))
                 })),
         )
 }
 
+/// Shows an archive in the list. The row has two buttons, so the component `List` with one
+/// action for each row does not fit.
 fn recent_archive(index: usize, path: PathBuf, cx: &App) -> AnyElement {
     let name = format::name(&path);
-    let theme = cx.theme();
-    h_flex()
-        .id(("recent", index))
-        .group("recent")
-        .role(Role::ListItem)
-        .aria_label(format!("Open {name}"))
-        .h_7()
-        .px_2()
+    let location = caption(format::location(&path), cx);
+    let forget = icon_button(
+        ("forget", index),
+        IconName::X,
+        format!("Remove “{name}” from the list"),
+    )
+    .on_click({
+        let path = path.clone();
+        move |_, _, cx| Settings::update(cx, |values| values.forget(&path))
+    });
+    let content = h_flex()
+        .size_full()
         .gap_2()
-        .rounded(theme.radius)
         .text_size(BODY)
-        .hover(|this| this.bg(theme.sidebar_accent))
         .child(quiet_icon(IconName::FileArchive, cx))
-        .child(div().flex_none().max_w_64().truncate().child(name))
-        .child(
-            caption(format::location(&path), cx)
-                .flex_1()
-                .min_w_0()
-                .truncate(),
-        )
-        .child(
-            div()
-                .invisible()
-                .group_hover("recent", |this| this.visible())
-                .child(
-                    icon_button(("forget", index), IconName::X, "Remove from the list")
-                        .xsmall()
-                        .icon(Icon::new(IconName::X))
-                        .on_click({
-                            let path = path.clone();
-                            move |_, _, cx| {
-                                cx.stop_propagation();
-                                Settings::update(cx, |values| values.forget(&path));
-                            }
-                        }),
-                ),
-        )
-        .on_click(move |_, _, cx| windows::open(path.clone(), cx))
+        .child(div().flex_none().max_w_64().truncate().child(name.clone()))
+        .child(location.flex_1().min_w_0().truncate());
+    let open = Button::new(("recent", index))
+        .ghost()
+        .small()
+        .flex_1()
+        .min_w_0()
+        .accessibility_label(format!("Open {name}"))
+        .child(content)
+        .on_click(move |_, _, cx| windows::open(path.clone(), cx));
+    h_flex()
+        .id(("recent-row", index))
+        .role(Role::ListItem)
+        .aria_label(name)
+        .h_7()
+        .gap_1()
+        .child(open)
+        .child(forget)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+    use crate::{
+        settings::Values,
+        testing::{TestWindow, archive_file, folder},
+    };
+
+    #[gpui_kit::test]
+    fn the_keys_open_and_remove_a_recent_archive(cx: &mut TestAppContext) {
+        let folder = folder();
+        let recent =
+            ["a.zip", "b.zip"].map(|name| archive_file(folder.path(), name, &[("x", b"x")]));
+        let values = Values {
+            recent: recent.to_vec(),
+            ..Values::default()
+        };
+        let mut window = TestWindow::open(values, cx, StartView::new);
+        assert_eq!(window.accessible_names("ListItem"), ["a.zip", "b.zip"]);
+        window.tab_to("Open a.zip");
+        window.press("enter");
+        assert_eq!(window.cx.update(|_, cx| cx.windows().len()), 2);
+        window.tab_to("Remove “a.zip” from the list");
+        // The next row gets the focus.
+        for rest in [1, 0] {
+            window.press("enter");
+            let recent = window.read(|_, cx| Settings::get(cx).recent.clone());
+            assert_eq!(recent.len(), rest);
+        }
+        // No row has the focus any more, but the keys of the window still work.
+        window.press("cmd-,");
+        assert!(window.has_dialog());
+    }
 }

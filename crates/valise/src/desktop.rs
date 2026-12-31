@@ -173,6 +173,8 @@ pub struct Pretend {
     pub recovery_folder: Option<PathBuf>,
     /// The apps for each extension. The first one is the default app.
     pub apps: RefCell<BTreeMap<String, Vec<PathBuf>>>,
+    /// Why no app can become the default app.
+    pub default_app_error: RefCell<Option<String>>,
     /// The latest drag out of a window.
     pub drag: RefCell<Option<(Vec<PromisedFile>, OnDrop)>>,
 }
@@ -236,6 +238,10 @@ impl Desktop for Pretend {
     }
 
     fn set_default_app(&self, extension: &str, app: &Path, on_end: OnEnd) {
+        if let Some(error) = &*self.default_app_error.borrow() {
+            on_end(Err(error.clone()));
+            return;
+        }
         let mut apps = self.apps.borrow_mut();
         let apps = apps.entry(extension.to_owned()).or_default();
         apps.retain(|known| known != app);

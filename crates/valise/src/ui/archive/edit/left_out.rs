@@ -108,7 +108,8 @@ impl ArchiveView {
         self.edit.left_out.search = Some(search);
     }
 
-    /// Shows the number of the items that stay outside, and a button for their names.
+    /// Shows the number of the items that stay outside, and a button for their names. The line
+    /// is part of a list, so the component `Alert` does not fit.
     pub(super) fn render_left_out(&self, cx: &App) -> Option<Stateful<Div>> {
         let items = self.edit.left_out.items.clone();
         if items.is_empty() {

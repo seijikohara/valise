@@ -22,7 +22,7 @@ use valise_core::{Archive, Control, Error, OpenOptions, Selection};
 
 use super::{
     chrome,
-    elements::{caption, icon_button, quiet_icon},
+    elements::{BAR_PADDING, caption, icon_button, quiet_icon, status_bar},
     extraction, password,
     progress::progress_lines,
 };
@@ -51,10 +51,15 @@ const MIN_HEIGHT: f32 = 260.;
 pub struct ExtractView {
     focus: FocusHandle,
     rows: Vec<Row>,
-    _subscriptions: [Subscription; 2],
+    /// The number of all rows until now.
+    count: usize,
+    _subscriptions: [Subscription; 3],
 }
 
 struct Row {
+    /// Identifies the row after the end of an earlier one. The focus of its buttons must not
+    /// move to the next archive.
+    id: usize,
     path: PathBuf,
     state: State,
 }
@@ -110,11 +115,13 @@ impl ExtractView {
         let mut view = Self {
             focus,
             rows: Vec::new(),
+            count: 0,
             _subscriptions: [
                 windows::follow_appearance(window, cx),
                 windows::follow_text_size(window, cx, |this: &Self, scale| {
                     window_size(this.rows.len(), scale)
                 }),
+                chrome::keep_focus(window, cx, |this| &this.focus),
             ],
         };
         view.add(paths, window, cx);
@@ -130,9 +137,11 @@ impl ExtractView {
                 .any(|row| row.path == path && !row.state.is_final());
             if !is_known {
                 self.rows.push(Row {
+                    id: self.count,
                     path,
                     state: State::Waiting,
                 });
+                self.count += 1;
             }
         }
         window.resize(window_size(self.rows.len(), text_scale(cx)));
@@ -374,11 +383,13 @@ impl ExtractView {
         self.set_state(&path, state, cx);
     }
 
+    /// Shows an archive with its progress. The user cannot select a row, so the component
+    /// `List` does not fit.
     fn render_row(&self, position: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let name = format::name(&row.path);
         let theme = cx.theme();
         let stop = |cx: &mut Context<Self>| {
-            icon_button(("stop", position), IconName::X, format!("Stop {name}"))
+            icon_button(("stop", row.id), IconName::X, format!("Stop {name}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.stop(position, window, cx)))
         };
         let (icon, content, action) = match &row.state {
@@ -408,7 +419,7 @@ impl ExtractView {
                     Icon::new(IconName::CircleCheck).text_color(theme.green)
                 };
                 let items = items.clone();
-                let show = icon_button(("show", position), IconName::Folder, "Show in Finder")
+                let show = icon_button(("show", row.id), IconName::Folder, "Show in Finder")
                     .on_click(move |_, _, cx| desktop::get(cx).reveal(&items));
                 (
                     icon.small(),
@@ -431,7 +442,7 @@ impl ExtractView {
             ),
         };
         h_flex()
-            .id(("extraction", position))
+            .id(("extraction", row.id))
             .role(Role::ListItem)
             .aria_label(name)
             .h(scaled(ROW_HEIGHT))
@@ -494,23 +505,12 @@ impl Render for ExtractView {
                     .children(rows),
             )
             .when(has_ended, |this| {
-                this.child(
-                    h_flex()
-                        .flex_none()
-                        .h(scaled(FOOTER_HEIGHT))
-                        .justify_end()
-                        .px_4()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().sidebar)
-                        .child(
-                            Button::new("close-window")
-                                .primary()
-                                .small()
-                                .label("Close")
-                                .on_click(dispatch(CloseWindow)),
-                        ),
-                )
+                let close = Button::new("close-window")
+                    .primary()
+                    .small()
+                    .label("Close")
+                    .on_click(dispatch(CloseWindow));
+                this.child(status_bar(BAR_PADDING, div(), [close]).h(scaled(FOOTER_HEIGHT)))
             })
     }
 }

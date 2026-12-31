@@ -7,8 +7,11 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext as _, Context, ElementId, Entity, Render, TestAppContext, VisualTestContext,
-    Window, base::Root, component::WindowExt as _, test::TestWindowExt as _,
+    App, AppContext as _, Context, ElementId, Entity, KeyDownEvent, Keystroke, PlatformInput,
+    Render, TestAppContext, VisualTestContext, Window,
+    base::Root,
+    component::WindowExt as _,
+    test::{TestEventExt as _, TestWindowExt as _},
 };
 use tempfile::TempDir;
 use valise_core::{Archive, Control, CreateOptions, OpenOptions, Trash, create};
@@ -127,6 +130,47 @@ impl<V: Render> TestWindow<V> {
         }
     }
 
+    /// Holds a key until it repeats.
+    pub fn hold(&mut self, key: &'static str) {
+        self.press_down(key);
+        self.repeat(key);
+    }
+
+    /// Presses a key without its release.
+    pub fn press_down(&mut self, key: &'static str) {
+        self.key_down(key, false);
+    }
+
+    /// Repeats a key that is down.
+    pub fn repeat(&mut self, key: &'static str) {
+        const REPETITIONS: usize = 3;
+        for _ in 0..REPETITIONS {
+            self.key_down(key, true);
+        }
+    }
+
+    fn key_down(&mut self, key: &'static str, is_held: bool) {
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap().with_simulated_ime(),
+            is_held,
+            prefer_character_input: false,
+        };
+        let character = event.keystroke.key_char.clone();
+        self.cx.update(|window, cx| {
+            let result = window.dispatch_event(PlatformInput::KeyDown(event), cx);
+            // macOS types the character if no part of the window uses the key.
+            if let Some(character) = character.filter(|_| result.propagate) {
+                window.input(&character, cx);
+            }
+        });
+        self.settle();
+    }
+
+    pub fn release(&mut self, key: &str) {
+        self.cx.update(|window, cx| window.key_up(key, cx));
+        self.settle();
+    }
+
     pub fn input(&mut self, text: &str) {
         self.cx.update(|window, cx| window.input(text, cx));
         self.settle();
@@ -135,6 +179,76 @@ impl<V: Render> TestWindow<V> {
     pub fn click(&mut self, id: impl Into<ElementId>) {
         self.cx.update(|window, cx| window.click(id, cx));
         self.settle();
+    }
+
+    /// Clicks an element inside another one with the ID `scope`.
+    pub fn click_within(&mut self, scope: impl Into<ElementId>, id: impl Into<ElementId>) {
+        self.cx
+            .update(|window, cx| window.within(scope).click(id, cx));
+        self.settle();
+    }
+
+    /// Selects a page of the settings.
+    pub fn select_page(&mut self, position: usize) {
+        self.cx.update(|window, cx| {
+            let sidebar = ElementId::from("settings-sidebar");
+            let mut items = window.find_all("sidebar-item");
+            items.retain(|item| item.path().contains(&sidebar));
+            // The parent of the item gets the clicks.
+            let [.., row, _] = items[position].path() else {
+                panic!("the item is in no row");
+            };
+            window.click(row.clone(), cx);
+        });
+        self.settle();
+    }
+
+    /// Returns the tree that VoiceOver reads.
+    fn accessibility_tree(&mut self) -> serde_json::Value {
+        self.cx.simulate_accessibility_activation();
+        let tree = self.cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        serde_json::from_str(&tree).unwrap()
+    }
+
+    /// Returns the names of the elements with a role, as VoiceOver reads them.
+    pub fn accessible_names(&mut self, role: &str) -> Vec<String> {
+        let tree = self.accessibility_tree();
+        let nodes = tree["nodes"].as_object().unwrap().values();
+        nodes
+            .filter(|node| node["aria"]["role"] == role)
+            .filter_map(|node| {
+                let aria = &node["aria"];
+                let name = aria["label"].as_str().or(aria["value"].as_str());
+                name.map(ToOwned::to_owned)
+            })
+            .collect()
+    }
+
+    /// Returns the role of the element with the focus, as VoiceOver reads it.
+    pub fn focused_role(&mut self) -> Option<String> {
+        self.focused("role")
+    }
+
+    fn focused(&mut self, property: &str) -> Option<String> {
+        let tree = self.accessibility_tree();
+        let focus = tree["gpui_focus"].as_str()?;
+        let value = tree["nodes"][focus]["aria"][property].as_str();
+        value.map(ToOwned::to_owned)
+    }
+
+    /// Moves the focus with the key Tab to the element with a name.
+    pub fn tab_to(&mut self, name: &str) {
+        const MAX_STEPS: usize = 40;
+        for _ in 0..MAX_STEPS {
+            self.press("tab");
+            if self.focused("label").as_deref() == Some(name) {
+                return;
+            }
+        }
+        panic!("the key Tab does not reach “{name}”");
     }
 
     pub fn read<T>(&self, read: impl FnOnce(&V, &App) -> T) -> T {

@@ -11,10 +11,11 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
     SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, StyledExt as _,
+        ActiveTheme as _, Disableable as _, Icon, IndexPath, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{InputEvent, InputState},
+        select::{SelectEvent, SelectState},
         v_flex,
     },
     div,
@@ -26,14 +27,15 @@ use valise_core::{Creation, Error, ExistingItem, Progress, Survey, create, surve
 use super::{
     chrome,
     dialogs::{Question, ask, ask_to_delete},
-    elements::caption,
+    elements::{caption, status_bar},
     progress::progress_bar,
+    repeats::has_foreign_repeat,
 };
 use crate::{
     actions::dispatch,
     assets::IconName,
     desktop, format,
-    model::compression::Form,
+    model::compression::{Form, Split},
     settings::Settings,
     theme::{BODY, TITLE, TITLE_BAR_HEIGHT, scaled},
     windows,
@@ -67,6 +69,7 @@ struct Inputs {
     name: Entity<InputState>,
     password: Entity<InputState>,
     repeated: Entity<InputState>,
+    split: Entity<SelectState<Vec<&'static str>>>,
     part_size: Entity<InputState>,
 }
 
@@ -96,13 +99,30 @@ impl CompressView {
                     .masked(true)
                     .placeholder("The same password again")
             }),
+            split: cx.new(|cx| {
+                let position = Split::ALL.iter().position(|split| *split == form.split);
+                let labels = Split::ALL.map(Split::label).to_vec();
+                SelectState::new(labels, position.map(IndexPath::new), window, cx)
+            }),
             part_size: cx.new(|cx| InputState::new(window, cx).placeholder("Size")),
         };
         inputs.name.update(cx, |name, cx| {
             name.focus(window, cx);
             name.select_all(window, cx);
         });
-        let mut subscriptions = vec![windows::follow_appearance(window, cx)];
+        let mut subscriptions = vec![
+            windows::follow_appearance(window, cx),
+            chrome::keep_focus(window, cx, |this| &this.focus),
+            cx.subscribe_in(&inputs.split, window, |this, _, event, window, cx| {
+                let SelectEvent::Confirm(label) = event;
+                let split = Split::ALL
+                    .into_iter()
+                    .find(|split| Some(split.label()) == *label);
+                if let Some(split) = split {
+                    this.select_split(split, window, cx);
+                }
+            }),
+        ];
         for input in [
             &inputs.name,
             &inputs.password,
@@ -112,6 +132,8 @@ impl CompressView {
             subscriptions.push(
                 cx.subscribe_in(input, window, |this, _, event, window, cx| match event {
                     InputEvent::Change => this.read_inputs(cx),
+                    // A held key can come from another place, such as the list of the sizes.
+                    InputEvent::PressEnter { .. } if has_foreign_repeat(cx) => {}
                     InputEvent::PressEnter { .. } => this.start(None, window, cx),
                     InputEvent::Focus | InputEvent::Blur => {}
                 }),
@@ -164,6 +186,15 @@ impl CompressView {
             self.look_at_items(window, cx);
         }
         cx.notify();
+    }
+
+    fn select_split(&mut self, split: Split, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(|form| form.split = split, window, cx);
+        if split == Split::Other {
+            self.inputs
+                .part_size
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
     /// Counts the files, and checks their names.
@@ -360,36 +391,21 @@ impl CompressView {
             (Some(Ok(survey)), _) => describe(survey),
         };
         let has_error = matches!(self.survey, Some(Err(_)));
-        h_flex()
-            .flex_none()
-            .w_full()
-            .gap_4()
-            .px(px(PADDING))
-            .py_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(BODY)
-                    .text_color(if has_error {
-                        cx.theme().red
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .child(content),
-            )
-            .child(
-                Button::new("create")
-                    .primary()
-                    .label("Compress")
-                    .disabled(problem.is_some() || has_error)
-                    .on_click(cx.listener(|this, _, window, cx| this.start(None, window, cx))),
-            )
+        let content = div()
+            .flex_1()
+            .min_w_0()
+            .when(has_error, |this| this.text_color(cx.theme().red))
+            .child(content);
+        let create = Button::new("create")
+            .primary()
+            .label("Compress")
+            .disabled(problem.is_some() || has_error)
+            .on_click(cx.listener(|this, _, window, cx| this.start(None, window, cx)));
+        status_bar(PADDING, content, [create]).py_2()
     }
 
+    /// Shows the new archive. The component `Empty` explains missing content, so it does not
+    /// fit a result.
     fn render_result(creation: &Creation, cx: &App) -> impl IntoElement + use<> {
         let name = creation.paths.first().map(|path| format::name(path));
         let mut size = format::size(creation.archive_size);

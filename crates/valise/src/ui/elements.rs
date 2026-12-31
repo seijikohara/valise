@@ -3,18 +3,21 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, Div, ElementId, FontFeatures, Hsla, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window,
+    App, Div, ElementId, FontFeatures, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
-        button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+        ActiveTheme as _, Icon, Sizable as _,
+        alert::{Alert, AlertVariant},
+        button::{Button, ButtonVariants as _},
+        empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
+        form::{Field, Form},
         h_flex,
+        input::Input,
+        radio::{Radio, RadioGroup},
         spinner::Spinner,
-        v_flex,
+        status_bar::StatusBar,
     },
-    div,
-    prelude::FluentBuilder as _,
-    relative,
+    div, px, relative,
 };
 
 use crate::{
@@ -24,6 +27,11 @@ use crate::{
 
 /// The widest line of an explanation.
 const EXPLANATION_WIDTH: f32 = 440.;
+/// The space for the focus ring of a control. A scrolling element and the component
+/// `StatusBar` cut their content.
+pub const FOCUS_RING: f32 = 3.;
+/// The distance between the content of a bar and the sides of the window.
+pub const BAR_PADDING: f32 = 16.;
 
 /// Shows secondary information.
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -40,65 +48,32 @@ pub fn quiet_icon(icon: IconName, cx: &App) -> Icon {
         .text_color(cx.theme().muted_foreground)
 }
 
-/// Shows an explanation in the middle of a page without content.
-pub struct Placeholder {
+/// Explains in the middle of a page why the page is empty, or what the user can do.
+pub fn empty(
     icon: IconName,
-    title: SharedString,
+    title: impl Into<SharedString>,
     explanation: Option<SharedString>,
+) -> Empty {
+    let header = EmptyHeader::new()
+        .max_w(scaled(EXPLANATION_WIDTH))
+        .media(
+            EmptyMedia::new()
+                .with_variant(EmptyMediaVariant::Icon)
+                .child(Icon::new(icon)),
+        )
+        .title(EmptyTitle::new().text_size(TITLE).child(title.into()));
+    Empty::new().size_full().header(match explanation {
+        Some(text) => header.description(empty_description(text)),
+        None => header,
+    })
 }
 
-impl Placeholder {
-    pub fn new(icon: IconName, title: impl Into<SharedString>) -> Self {
-        Self {
-            icon,
-            title: title.into(),
-            explanation: None,
-        }
-    }
-
-    /// Explains why the page is empty, or what the user can do.
-    pub fn explanation(mut self, text: impl Into<SharedString>) -> Self {
-        self.explanation = Some(text.into());
-        self
-    }
-
-    pub fn render(self, cx: &App) -> Div {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_6()
-            .child(
-                Icon::new(self.icon)
-                    .size_8()
-                    .text_color(cx.theme().muted_foreground.opacity(0.6)),
-            )
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(TITLE)
-                            .font_semibold()
-                            .text_center()
-                            .child(self.title),
-                    )
-                    .children(self.explanation.map(|text| {
-                        div()
-                            .max_w(scaled(EXPLANATION_WIDTH))
-                            .text_size(BODY)
-                            .line_height(relative(1.5))
-                            .text_center()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(text)
-                    })),
-            )
-    }
+/// Returns the explanation of an area without content.
+pub fn empty_description(text: impl Into<SharedString>) -> EmptyDescription {
+    EmptyDescription::new().text_size(BODY).child(text.into())
 }
 
-/// Shows that a page reads its content.
+/// Shows that a page reads its content. The component `Spinner` has no text.
 pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
     h_flex()
         .size_full()
@@ -111,20 +86,20 @@ pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// Shows an important state above the content of a page.
-pub fn banner(icon: IconName, color: Hsla, content: impl IntoElement, cx: &App) -> Div {
-    h_flex()
+/// Shows an important state. The text must also name the state.
+pub fn alert(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    variant: AlertVariant,
+    text: impl Into<SharedString>,
+) -> Alert {
+    Alert::new(id, text.into())
+        .with_variant(variant)
+        .icon(Icon::new(icon))
+        .banner()
+        .small()
         .flex_none()
-        .min_h_10()
-        .gap_2()
-        .px_4()
-        .py_1p5()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .bg(color.opacity(0.08))
-        .text_size(BODY)
-        .child(Icon::new(icon).small().text_color(color))
-        .child(content)
+        .line_height(relative(1.45))
 }
 
 /// Returns a button with only an icon. The tooltip and VoiceOver use `label`.
@@ -143,40 +118,74 @@ pub fn icon_button(
 }
 
 /// Lets the user select one of a few options. The function gets the position of the
-/// new one.
+/// new one. An arrow key selects the next option at once.
 pub fn choice(
     id: &'static str,
     label: &'static str,
     options: impl IntoIterator<Item = &'static str>,
     selected: Option<usize>,
     is_disabled: bool,
-    cx: &App,
     on_change: impl Fn(usize, &mut Window, &mut App) + 'static,
-) -> ToggleGroup {
+) -> impl IntoElement {
     let options = options.into_iter().enumerate();
-    ToggleGroup::new(id)
-        .segmented()
-        .single()
-        .small()
-        .outline()
-        .disabled(is_disabled)
-        .accessibility_label(label)
+    let group = RadioGroup::horizontal(id)
+        .gap_x_4()
+        .gap_y_1p5()
         .children(options.map(|(index, option)| {
-            let is_selected = selected == Some(index);
-            Toggle::new((id, index))
+            Radio::new((id, index))
+                .small()
+                .text_size(BODY)
                 .label(option)
-                .checked(is_selected)
-                .px_2p5()
-                .when(is_selected, |this| {
-                    this.bg(cx.theme().primary.opacity(0.18)).font_medium()
-                })
         }))
-        .on_click(move |states, window, cx| {
-            // A click on the selected option leaves no option.
-            if let Some(index) = states.iter().position(|is_checked| *is_checked) {
-                on_change(index, window, cx);
-            }
-        })
+        .selected_index(selected)
+        .disabled(is_disabled)
+        .on_change(move |index, window, cx| on_change(*index, window, cx));
+    // The component `RadioGroup` has no name for VoiceOver.
+    div()
+        .id(SharedString::from(format!("{id}-options")))
+        .role(Role::Group)
+        .aria_label(label)
+        .child(group)
+}
+
+/// Shows a text field with the button that uses its text. The line below has an
+/// explanation, or tells what is wrong.
+pub fn field_with_button(
+    input: Input,
+    button: Button,
+    explanation: &'static str,
+    error: Option<SharedString>,
+) -> Form {
+    let line = h_flex()
+        .w_full()
+        .gap_2()
+        .child(div().flex_1().min_w_0().child(input))
+        .child(button);
+    let field = Field::new().child(line).description(explanation);
+    Form::vertical().child(match error {
+        Some(error) => field.error(error),
+        None => field,
+    })
+}
+
+/// Shows a status and its buttons at the end of a window. The status fills the line
+/// if it can grow. `padding` is the distance between the content and the sides.
+pub fn status_bar(
+    padding: f32,
+    status: impl IntoElement,
+    buttons: impl IntoIterator<Item = Button>,
+) -> StatusBar {
+    let buttons = h_flex().gap_2().p(px(FOCUS_RING)).children(buttons);
+    StatusBar::new()
+        .flex_none()
+        .w_full()
+        .gap_3()
+        .pl(px(padding))
+        // The buttons end at the same distance from the side as the content above.
+        .pr(px(padding - FOCUS_RING))
+        .text_size(BODY)
+        .child(status)
+        .right(buttons)
 }
 
 /// Gives all digits the same width, so that numbers in a column are easy to

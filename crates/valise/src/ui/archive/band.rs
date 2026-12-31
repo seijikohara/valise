@@ -28,6 +28,10 @@ const GAP: f32 = 2.;
 const LABEL_WIDTH: f32 = 56.;
 
 impl ArchiveView {
+    /// Draws one segment for each large item.
+    ///
+    /// The charts of the components have no click on a bar, and a `Progress` has only one
+    /// value. The band selects the items of a segment.
     pub(super) fn render_band(
         &self,
         content: &Arc<Loaded>,
@@ -119,7 +123,7 @@ impl ArchiveView {
                     .items_center()
                     .px_2()
                     .overflow_hidden()
-                    .rounded(px(4.))
+                    .rounded(theme.radius_tokens().sm)
                     .bg(color)
                     .hover(|this| this.bg(color.opacity(0.85)))
                     .when(is_selected, |this| {
@@ -145,7 +149,7 @@ fn legend(content: Content, share: f64, cx: &App) -> impl IntoElement + use<> {
         .child(
             div()
                 .size_2()
-                .rounded(px(2.))
+                .rounded(cx.theme().radius_tokens().sm)
                 .bg(content_color(content, cx)),
         )
         .child(caption(
