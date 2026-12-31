@@ -14,6 +14,7 @@ use gpui_kit::{
     },
     div, px, relative, uniform_list,
 };
+use valise_core::ExistingItem;
 
 use crate::{
     desktop, format,
@@ -101,10 +102,10 @@ pub fn ask(
     });
 }
 
-/// Asks whether Valise deletes existing items that cannot move to the Trash. `reason` is
-/// the explanation of macOS.
+/// Asks whether Valise deletes existing items on a volume without a Trash. `reason` is the
+/// explanation of macOS.
 pub fn ask_to_delete(
-    paths: &[PathBuf],
+    items: &[ExistingItem],
     reason: &str,
     window: &mut Window,
     cx: &mut App,
@@ -112,23 +113,23 @@ pub fn ask_to_delete(
     cancel: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let question = Question {
-        title: match paths {
-            [path] => format!("Delete “{}” permanently?", format::name(path)),
-            paths => format!(
+        title: match items {
+            [item] => format!("Delete “{}” permanently?", format::name(item.path())),
+            items => format!(
                 "Delete {} permanently?",
-                format::count(paths.len(), "existing item")
+                format::count(items.len(), "existing item")
             ),
         }
         .into(),
         text: format!(
             "{} cannot move to the Trash: {reason} Valise can delete {} after the new version is \
              complete. You cannot undo the deletion.",
-            if paths.len() == 1 {
+            if items.len() == 1 {
                 "The existing item"
             } else {
                 "The existing items"
             },
-            if paths.len() == 1 { "it" } else { "them" },
+            if items.len() == 1 { "it" } else { "them" },
         )
         .into(),
         button: "Delete and replace".into(),

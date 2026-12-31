@@ -21,7 +21,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px, size,
 };
-use valise_core::{Creation, Error, Progress, Survey, create, survey};
+use valise_core::{Creation, Error, ExistingItem, Progress, Survey, create, survey};
 
 use super::{
     chrome,
@@ -249,11 +249,11 @@ impl CompressView {
     }
 
     /// Creates the archive as [`Self::start`]. `may_delete` contains the files that the
-    /// user allowed to delete if they cannot move to the Trash.
+    /// user allowed to delete if their volume has no Trash.
     fn start_with(
         &mut self,
         replaceable: Option<&Path>,
-        may_delete: Vec<PathBuf>,
+        may_delete: Vec<ExistingItem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -301,8 +301,8 @@ impl CompressView {
                 self.ask_to_replace(&format::name(&path), window, cx);
                 State::Editing { error: None }
             }
-            Err(Error::NotReplaced { paths, reason }) => {
-                self.ask_to_delete(paths, &format::visible(&reason), window, cx);
+            Err(Error::NotReplaced { items, reason }) => {
+                self.ask_to_delete(items, &format::visible(&reason), window, cx);
                 State::Editing { error: None }
             }
             Err(error) => State::Editing {
@@ -334,20 +334,20 @@ impl CompressView {
 
     fn ask_to_delete(
         &self,
-        paths: Vec<PathBuf>,
+        items: Vec<ExistingItem>,
         reason: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let view = cx.entity();
         let destination = self.form.destination();
-        let files = paths.clone();
+        let files = items.clone();
         let confirm = move |window: &mut Window, cx: &mut App| {
             view.update(cx, |this, cx| {
                 this.start_with(Some(&destination), files.clone(), window, cx);
             });
         };
-        ask_to_delete(&paths, reason, window, cx, confirm, |_, _| {});
+        ask_to_delete(&items, reason, window, cx, confirm, |_, _| {});
     }
 
     /// Shows the number of files, and the button that starts the work.

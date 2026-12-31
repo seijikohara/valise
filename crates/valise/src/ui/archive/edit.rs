@@ -21,7 +21,7 @@ use gpui_kit::{
         v_flex,
     },
 };
-use valise_core::{Archive, Changes, EditOptions, EntryId, Error, Progress};
+use valise_core::{Archive, Changes, EditOptions, EntryId, Error, ExistingItem, Progress};
 
 use super::{ArchiveView, Kept, State};
 use crate::{
@@ -320,7 +320,7 @@ impl ArchiveView {
     /// lets Valise delete.
     pub(super) fn save(
         &mut self,
-        may_delete: Vec<PathBuf>,
+        may_delete: Vec<ExistingItem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -367,7 +367,7 @@ impl ArchiveView {
     fn end_saving(
         &mut self,
         result: Result<(), Error>,
-        may_delete: Vec<PathBuf>,
+        may_delete: Vec<ExistingItem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -386,14 +386,14 @@ impl ArchiveView {
                 let is_wrong = self.password.take().is_some();
                 self.ask_password_to_save(is_wrong, may_delete, window, cx);
             }
-            Err(Error::NotReplaced { paths, reason }) => {
+            Err(Error::NotReplaced { items, reason }) => {
                 let view = cx.entity();
-                let files = paths.clone();
+                let files = items.clone();
                 let confirm = move |window: &mut Window, cx: &mut App| {
                     view.update(cx, |this, cx| this.save(files.clone(), window, cx));
                 };
                 let reason = format::visible(&reason);
-                ask_to_delete(&paths, &reason, window, cx, confirm, |_, _| {});
+                ask_to_delete(&items, &reason, window, cx, confirm, |_, _| {});
             }
             Err(error) => notify("The changes are not saved", &error, window, cx),
         }
@@ -402,7 +402,7 @@ impl ArchiveView {
     fn ask_password_to_save(
         &mut self,
         is_wrong: bool,
-        may_delete: Vec<PathBuf>,
+        may_delete: Vec<ExistingItem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

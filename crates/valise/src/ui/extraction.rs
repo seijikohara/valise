@@ -42,10 +42,10 @@ pub fn react(job: &Entity<ExtractJob>, step: &Step, window: &mut Window, cx: &mu
         Step::HasConflicts { paths, has_folder } => {
             ask_policy(job, paths, *has_folder, window, cx);
         }
-        Step::NeedsDeletion { paths, reason } => {
+        Step::NeedsDeletion { items, reason } => {
             let (accepted, canceled) = (job.clone(), job.clone());
             ask_to_delete(
-                paths,
+                items,
                 reason,
                 window,
                 cx,

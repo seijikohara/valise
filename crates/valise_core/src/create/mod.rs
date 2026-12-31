@@ -29,7 +29,7 @@ use crate::{
     Control, Error, MacMetadata,
     archive::BUFFER_SIZE,
     control::Meter,
-    files::{Moves, Trash, exists},
+    files::{ExistingItem, Moves, Trash, exists},
     mac_metadata,
     staging::Staging,
 };
@@ -153,9 +153,9 @@ pub struct CreateOptions {
     /// The trash for the replaced file. An error of the trash, or no trash at all, ends
     /// the creation, and the existing file stays.
     pub trash: Option<Trash>,
-    /// The existing files that Valise deletes if they cannot move to the trash. Ask the
+    /// The existing files that Valise deletes if their volume has no trash. Ask the
     /// user after [`Error::NotReplaced`], and pass the files of the error.
-    pub may_delete: Vec<PathBuf>,
+    pub may_delete: Vec<ExistingItem>,
     /// The folder for a small record of the running operation. [`crate::recover`] needs
     /// it after a crash to move the replaced archive back. Without the record, the
     /// archive stays in a hidden folder.
@@ -253,8 +253,8 @@ pub fn survey(
 ///
 /// Returns [`Error::AlreadyExists`] if the destination exists and the options do not
 /// replace it. Returns [`Error::ReplacesSource`] if the archive would replace a file from
-/// its own content. Returns [`Error::NotReplaced`] if the existing file cannot move to
-/// the trash. Returns other errors if the format does not support a password, or if
+/// its own content. Returns [`Error::NotReplaced`] if the volume has no trash for the
+/// existing file, and [`Error::TrashFailed`] if the file cannot move to it. Returns other errors if the format does not support a password, or if
 /// a file is not readable.
 pub fn create(
     paths: &[PathBuf],

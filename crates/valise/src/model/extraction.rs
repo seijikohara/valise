@@ -7,8 +7,8 @@ use std::{
 
 use gpui_kit::{Context, EventEmitter, SharedString, Window};
 use valise_core::{
-    Archive, ConflictPolicy, Control, EntryId, EntryKind, Error, ExtractOptions, Extraction,
-    Progress, Selection, available_space, rename_new,
+    Archive, ConflictPolicy, Control, EntryId, EntryKind, Error, ExistingItem, ExtractOptions,
+    Extraction, Progress, Selection, available_space, rename_new,
 };
 
 use crate::{
@@ -46,9 +46,9 @@ pub enum Step {
         /// Whether at least one of them is a folder.
         has_folder: bool,
     },
-    /// These items cannot move to the trash, so the extraction has to delete them.
+    /// The volume of these items has no trash, so the extraction has to delete them.
     NeedsDeletion {
-        paths: Vec<PathBuf>,
+        items: Vec<ExistingItem>,
         /// The explanation of macOS.
         reason: SharedString,
     },
@@ -162,8 +162,8 @@ impl ExtractJob {
 
     /// Tries again, and deletes the items of [`Step::NeedsDeletion`] permanently.
     pub fn allow_deletion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Step::NeedsDeletion { paths, .. } = &self.step {
-            self.options.may_delete = paths.clone();
+        if let Step::NeedsDeletion { items, .. } = &self.step {
+            self.options.may_delete = items.clone();
             self.run(window, cx);
         }
     }
@@ -236,8 +236,8 @@ impl ExtractJob {
             },
             Outcome::End(Err(Error::PasswordRequired)) => Step::NeedsPassword { is_wrong: false },
             Outcome::End(Err(Error::WrongPassword)) => Step::NeedsPassword { is_wrong: true },
-            Outcome::End(Err(Error::NotReplaced { paths, reason })) => Step::NeedsDeletion {
-                paths,
+            Outcome::End(Err(Error::NotReplaced { items, reason })) => Step::NeedsDeletion {
+                items,
                 reason: format::visible(&reason).into(),
             },
             Outcome::End(Err(Error::Canceled)) => Step::Canceled,
@@ -451,11 +451,11 @@ mod tests {
         });
         cx.run_until_parked();
         job.read_with(&cx, |job, _| {
-            let expected = Step::NeedsDeletion {
-                paths: vec![existing.clone()],
-                reason: "The volume has no trash.".into(),
+            let Step::NeedsDeletion { items, reason } = job.step() else {
+                panic!("{:?}", job.step());
             };
-            assert_eq!(*job.step(), expected);
+            assert!(items.iter().map(ExistingItem::path).eq([&existing]));
+            assert_eq!(*reason, "The volume has no trash.");
         });
         assert_eq!(fs::read(&existing).unwrap(), b"old");
         cx.update(|window, cx| {

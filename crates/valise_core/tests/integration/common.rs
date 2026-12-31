@@ -9,7 +9,8 @@ use std::{
 
 use tempfile::TempDir;
 use valise_core::{
-    Archive, Control, EntryId, Error, ExtractOptions, Extraction, OpenOptions, Selection, Trash,
+    Archive, Control, EntryId, Error, ExistingItem, ExtractOptions, Extraction, OpenOptions,
+    Selection, Trash, TrashError,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -105,9 +106,22 @@ pub fn trash(folder: &Path) -> (Trash, impl Fn() -> Vec<String> + use<>) {
     let content = place.clone();
     let trash = Trash::new(move |item| {
         let name = item.file_name().expect("a name");
-        fs::rename(item, place.join(name)).map_err(|error| error.to_string())
+        fs::rename(item, place.join(name)).map_err(|error| TrashError::Failed(error.to_string()))
     });
     (trash, move || tree(&content))
+}
+
+/// The trash of a volume that has none.
+pub fn no_trash() -> Trash {
+    Trash::new(|_| Err(TrashError::Missing("The volume has no trash.".to_owned())))
+}
+
+/// Returns the existing items that an operation did not replace.
+pub fn not_replaced(error: Error) -> Vec<ExistingItem> {
+    match error {
+        Error::NotReplaced { items, .. } => items,
+        error => panic!("{error}"),
+    }
 }
 
 /// Describes all items of a folder, for example "a/b.txt=content", "a/", and

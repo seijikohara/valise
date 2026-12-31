@@ -27,14 +27,23 @@ const ATTRIBUTE_BUFFER: usize = 4096;
 #[derive(Clone)]
 pub struct Trash(Arc<TrashFunction>);
 
-/// The function returns an explanation for the user if the item stays.
-type TrashFunction = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
+type TrashFunction = dyn Fn(&Path) -> Result<(), TrashError> + Send + Sync;
+
+/// The reason why an item did not move to the trash. The text is an explanation for the
+/// user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrashError {
+    /// The volume of the item has no trash. The caller can only delete the item.
+    Missing(String),
+    /// The volume can have a trash, but the move failed.
+    Failed(String),
+}
 
 impl Trash {
     /// Creates a trash from a function. The function can run in any thread. It returns
-    /// an explanation for the user if the item stays in its place.
+    /// an error if the item stays in its place.
     pub fn new(
-        move_to_trash: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static,
+        move_to_trash: impl Fn(&Path) -> Result<(), TrashError> + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(move_to_trash))
     }
@@ -55,6 +64,35 @@ impl PartialEq for Trash {
 
 impl Eq for Trash {}
 
+/// An existing item that an operation can delete, in the state that the user knows. Another
+/// item with the same path is not equal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExistingItem {
+    path: PathBuf,
+    identity: (u64, u64),
+    size: u64,
+    /// The time of the last change in seconds and nanoseconds.
+    modified: (i64, i64),
+}
+
+impl ExistingItem {
+    /// Describes the item at `place`, whose path is usually `path`.
+    fn new(path: PathBuf, place: &Path) -> io::Result<Self> {
+        let metadata = place.symlink_metadata()?;
+        Ok(Self {
+            path,
+            identity: identity(&metadata),
+            size: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+        })
+    }
+
+    /// Returns the path of the item.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// Moves files, and moves all of them back unless the caller calls
 /// [`Self::finish`].
 pub struct Moves<'a> {
@@ -62,8 +100,8 @@ pub struct Moves<'a> {
     staging: &'a mut Staging,
     /// The old and the new path of each file.
     moves: Vec<(PathBuf, PathBuf)>,
-    /// The positions of the replaced files in `moves`.
-    replaced: Vec<usize>,
+    /// The replaced files, and their new paths.
+    replaced: Vec<(ExistingItem, PathBuf)>,
 }
 
 impl<'a> Moves<'a> {
@@ -94,39 +132,44 @@ impl<'a> Moves<'a> {
         let path = stored_path(path);
         let place = folder.join(path.file_name().unwrap_or_default());
         self.rename(&path, &place)?;
-        self.replaced.push(self.moves.len() - 1);
+        let item = ExistingItem::new(path, &place)?;
+        self.replaced.push((item, place.clone()));
         Ok(place)
     }
 
     /// Moves the items from [`Self::put_aside`] to the trash. One call moves all of
     /// them, so an error concerns all items.
     ///
-    /// If the trash refuses the items, and `may_delete` contains all of them, they stay
-    /// in the hidden folder. The end of the hidden folder deletes them.
+    /// If the volume has no trash, and `may_delete` contains all items, they stay in the
+    /// hidden folder. The end of the hidden folder deletes them.
     pub fn trash_replaced(
         &self,
         trash: Option<&Trash>,
-        may_delete: &[PathBuf],
+        may_delete: &[ExistingItem],
     ) -> Result<(), Error> {
         let item = match self.replaced.as_slice() {
             [] => return Ok(()),
-            [only] => &self.moves[*only].1,
+            [(_, only)] => only,
             _ => &self.staging.replaced_folder(),
         };
         let result = trash
-            .ok_or_else(|| "There is no trash.".to_owned())
+            .ok_or_else(|| TrashError::Missing("There is no trash.".to_owned()))
             .and_then(|trash| (trash.0)(item));
-        let Err(reason) = result else {
-            return Ok(());
-        };
-        let paths = self.replaced.iter().map(|index| &self.moves[*index].0);
-        if paths.clone().all(|path| may_delete.contains(path)) {
-            return Ok(());
+        let items = self.replaced.iter().map(|(item, _)| item);
+        match result {
+            Ok(()) => Ok(()),
+            Err(TrashError::Missing(_)) if items.clone().all(|item| may_delete.contains(item)) => {
+                Ok(())
+            }
+            Err(TrashError::Missing(reason)) => Err(Error::NotReplaced {
+                items: items.cloned().collect(),
+                reason: sentence(&reason),
+            }),
+            Err(TrashError::Failed(reason)) => Err(Error::TrashFailed {
+                paths: items.map(|item| item.path.clone()).collect(),
+                reason: sentence(&reason),
+            }),
         }
-        Err(Error::NotReplaced {
-            paths: paths.cloned().collect(),
-            reason: sentence(&reason),
-        })
     }
 
     pub fn finish(mut self) {

@@ -26,7 +26,7 @@ use std::{
 use rustix::{fs::XattrFlags, io::Errno};
 
 use crate::{
-    Archive, Control, Entry, EntryId, EntryKind, Error, MacMetadata, Refusal, Trash,
+    Archive, Control, Entry, EntryId, EntryKind, Error, ExistingItem, MacMetadata, Refusal, Trash,
     archive::{BUFFER_SIZE, check_found},
     control::Meter,
     files::{Moves, create_unique, exists, identity},
@@ -103,9 +103,9 @@ pub struct ExtractOptions {
     /// The place for the items that [`ConflictPolicy::Replace`] replaces. Without it, the
     /// extraction replaces no item, and returns [`Error::NotReplaced`].
     pub trash: Option<Trash>,
-    /// The existing items that Valise deletes if they cannot move to the trash. Ask the
+    /// The existing items that Valise deletes if their volume has no trash. Ask the
     /// user after [`Error::NotReplaced`], and pass the items of the error.
-    pub may_delete: Vec<PathBuf>,
+    pub may_delete: Vec<ExistingItem>,
     /// Whether the extraction contains the files that macOS made for its own use, such
     /// as "`__MACOSX`". An item in [`Selection::Items`] is always part of it.
     pub includes_mac_metadata: bool,
@@ -227,8 +227,8 @@ impl Archive {
     /// Returns [`Error::PasswordRequired`] or [`Error::WrongPassword`] for encrypted
     /// items, [`Error::SuspiciousSize`] for a possible trap, and other errors if the
     /// archive is damaged or if the destination is not writable. Returns
-    /// [`Error::ReplacesArchive`] or [`Error::NotReplaced`] if an existing item has to
-    /// stay. Offer [`ConflictPolicy::KeepBoth`] in these cases.
+    /// [`Error::ReplacesArchive`], [`Error::NotReplaced`], or [`Error::TrashFailed`] if an
+    /// existing item has to stay. Offer [`ConflictPolicy::KeepBoth`] in these cases.
     pub fn extract(
         &self,
         selection: &Selection,

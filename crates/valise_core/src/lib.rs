@@ -70,7 +70,7 @@ pub use error::Error;
 pub use extract::{
     ConflictPolicy, ExtractOptions, Extraction, RefusedItem, Selection, available_space,
 };
-pub use files::{Trash, rename_new};
+pub use files::{ExistingItem, Trash, TrashError, rename_new};
 pub use mac_metadata::{AccessLists, MacMetadata};
 pub use safety::Refusal;
 pub use staging::{Recovery, recover};

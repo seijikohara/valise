@@ -151,6 +151,9 @@ Some volumes, such as network volumes, have no Trash. Valise then asks one more 
 | **Cancel** | The existing items stay, and Valise extracts nothing |
 | **Delete and replace** | Valise extracts the archive again, and deletes the existing items permanently at the end |
 
+If another program changes an existing item before its deletion, Valise asks again.
+If an item cannot move to the Trash for another reason, for example without the necessary permissions, all existing items stay, and a message shows the reason.
+
 Valise never replaces the archive itself, or a folder that contains the archive. Extract the archive again, and select **Keep both** in this case.
 
 ### If two items in the archive have the same name

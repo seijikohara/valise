@@ -2,6 +2,8 @@
 
 use std::{io, path::PathBuf};
 
+use crate::ExistingItem;
+
 /// Explains why a function of this crate failed. The text tells the user what
 /// happened, and what to do next.
 #[derive(Debug, thiserror::Error)]
@@ -96,17 +98,33 @@ pub enum Error {
         file_name(.0)
     )]
     ReplacesArchive(PathBuf),
-    /// An existing item did not move to the Trash, so the operation did not replace
-    /// it.
+    /// The volume of an existing item has no Trash, so the operation did not replace the
+    /// item. The user can allow Valise to delete the items permanently.
     #[error(
         "Valise did not replace {}, because the Trash is not available: {reason} Try again, and \
          keep the existing items",
+        match items.as_slice() {
+            [item] => format!("“{}”", file_name(item.path())),
+            items => format!("{} items", items.len()),
+        }
+    )]
+    NotReplaced {
+        /// The existing items. They are unchanged.
+        items: Vec<ExistingItem>,
+        /// The explanation of the operating system as a sentence.
+        reason: String,
+    },
+    /// An existing item did not move to the Trash of its volume, so the operation did not
+    /// replace it.
+    #[error(
+        "Valise did not replace {}, because the move to the Trash failed: {reason} Correct the \
+         cause, and try again",
         match paths.as_slice() {
             [path] => format!("“{}”", file_name(path)),
             paths => format!("{} items", paths.len()),
         }
     )]
-    NotReplaced {
+    TrashFailed {
         /// The existing items. They are unchanged.
         paths: Vec<PathBuf>,
         /// The explanation of the operating system as a sentence.

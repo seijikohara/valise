@@ -10,11 +10,13 @@ use std::{
 use tempfile::TempDir;
 use valise_core::{
     Archive, Control, CreateFormat, CreateOptions, Creation, DEVELOPER_EXCLUSIONS, EntryKind,
-    Error, ExtractOptions, Level, NameProblem, OpenOptions, Selection, Trash, create, survey,
+    Error, ExtractOptions, Level, NameProblem, OpenOptions, Selection, Trash, TrashError, create,
+    survey,
 };
 
 use crate::common::{
-    MODIFIED, all, extract, folder, noise, open, paths, read, read_with, run, trash, tree, write,
+    MODIFIED, all, extract, folder, no_trash, noise, not_replaced, open, paths, read, read_with,
+    run, trash, tree, write,
 };
 
 /// "が" as two characters, as some programs for the Mac write it.
@@ -400,11 +402,11 @@ fn a_replaced_archive_moves_to_the_trash_at_the_end() {
         create(&paths, &folder.join("a.zip"), &options, control)
     };
     // The existing archive stays if the trash refuses it, or if the user cancels.
-    let broken = Trash::new(|_| Err("The volume has no trash.".to_owned()));
-    for trash in [None, Some(broken.clone())] {
+    for trash in [None, Some(no_trash())] {
         let error = replace(trash, Vec::new(), &Control::default()).unwrap_err();
         assert!(
-            matches!(&error, Error::NotReplaced { paths, .. } if *paths == [folder.join("a.zip")]),
+            matches!(&error, Error::NotReplaced { items, .. }
+                if items.len() == 1 && items[0].path() == folder.join("a.zip")),
             "{error}"
         );
         assert_eq!(tree(folder), before);
@@ -420,15 +422,30 @@ fn a_replaced_archive_moves_to_the_trash_at_the_end() {
     let trashed = place.path().join("trash/a.zip");
     let checked = Trash::new(move |item| {
         assert_eq!(paths(&open(&target)), SAMPLE_PATHS);
-        fs::rename(item, &trashed).map_err(|error| error.to_string())
+        fs::rename(item, &trashed).map_err(|error| TrashError::Failed(error.to_string()))
     });
     replace(Some(checked), Vec::new(), &Control::default()).unwrap();
     assert_eq!(trash_content(), ["a.zip=old"]);
 
     // The user allowed the deletion.
     write(&folder.join("a.zip"), "old");
-    let may_delete = vec![folder.join("a.zip")];
-    replace(Some(broken), may_delete, &Control::default()).unwrap();
+    let ask = || {
+        let error = replace(Some(no_trash()), Vec::new(), &Control::default());
+        not_replaced(error.unwrap_err())
+    };
+    let may_delete = ask();
+    // Another failure of the trash is no reason to delete the file.
+    let full = Trash::new(|_| Err(TrashError::Failed("The trash is full".to_owned())));
+    let error = replace(Some(full), may_delete.clone(), &Control::default()).unwrap_err();
+    assert!(matches!(&error, Error::TrashFailed { .. }), "{error}");
+    assert!(error.to_string().contains("The trash is full. "), "{error}");
+    // Another program replaces the file after the answer of the user.
+    fs::remove_file(folder.join("a.zip")).unwrap();
+    write(&folder.join("a.zip"), "new");
+    let error = replace(Some(no_trash()), may_delete, &Control::default()).unwrap_err();
+    assert!(matches!(error, Error::NotReplaced { .. }), "{error}");
+    assert_eq!(fs::read(folder.join("a.zip")).unwrap(), b"new");
+    replace(Some(no_trash()), ask(), &Control::default()).unwrap();
     assert_eq!(paths(&open(&folder.join("a.zip"))), SAMPLE_PATHS);
     assert_eq!(items(folder).len(), 2);
     assert_eq!(trash_content(), ["a.zip=old"]);
@@ -556,7 +573,7 @@ fn reproducible_archives_are_equal() {
                 is_reproducible,
                 replaces: true,
                 trash: Some(Trash::new(|item| {
-                    fs::remove_file(item).map_err(|error| error.to_string())
+                    fs::remove_file(item).map_err(|error| TrashError::Failed(error.to_string()))
                 })),
                 ..options(format)
             };

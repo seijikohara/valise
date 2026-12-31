@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSArray, NSFileManager, NSLocale, NSString, NSURL};
+use objc2_foundation::{
+    NSArray, NSCocoaErrorDomain, NSError, NSFeatureUnsupportedError, NSFileManager, NSLocale,
+    NSString, NSURL,
+};
 
 /// Selects files and folders in the Finder.
 pub fn reveal_in_finder(files: &[PathBuf]) {
@@ -13,15 +16,37 @@ pub fn reveal_in_finder(files: &[PathBuf]) {
         .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&urls));
 }
 
+/// The reason why a file did not move to the trash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrashFailure {
+    /// The explanation of macOS.
+    pub reason: String,
+    /// Whether the volume of the file has no trash.
+    pub has_no_trash: bool,
+}
+
+impl TrashFailure {
+    fn new(error: &NSError) -> Self {
+        // `FoundationErrors.h` names a volume without a trash as an example for the code. A
+        // file without the necessary permissions and a missing file have other codes.
+        // SAFETY: The constant exists in all versions of macOS.
+        let domain = unsafe { NSCocoaErrorDomain };
+        Self {
+            reason: error.localizedDescription().to_string(),
+            has_no_trash: error.code() == NSFeatureUnsupportedError && *error.domain() == *domain,
+        }
+    }
+}
+
 /// Moves a file to the trash.
 ///
 /// # Errors
 ///
 /// Returns the explanation of macOS, for example if the volume has no trash.
-pub fn move_to_trash(file: &Path) -> Result<(), String> {
+pub fn move_to_trash(file: &Path) -> Result<(), TrashFailure> {
     NSFileManager::defaultManager()
         .trashItemAtURL_resultingItemURL_error(&file_url(file), None)
-        .map_err(|error| error.localizedDescription().to_string())
+        .map_err(|error| TrashFailure::new(&error))
 }
 
 /// Returns the path of a URL that starts with `file:`.
@@ -43,6 +68,8 @@ pub(crate) fn file_url(file: &Path) -> Retained<NSURL> {
 
 #[cfg(test)]
 mod tests {
+    use objc2_foundation::{NSFileWriteNoPermissionError, NSPOSIXErrorDomain};
+
     use super::*;
 
     #[test]
@@ -57,6 +84,20 @@ mod tests {
     #[test]
     fn a_missing_file_cannot_move_to_the_trash() {
         let folder = tempfile::tempdir().unwrap();
-        assert!(move_to_trash(&folder.path().join("missing.zip")).is_err());
+        let failure = move_to_trash(&folder.path().join("missing.zip")).unwrap_err();
+        assert!(!failure.has_no_trash, "{failure:?}");
+    }
+
+    #[test]
+    fn only_one_code_means_that_a_volume_has_no_trash() {
+        // SAFETY: The constants exist in all versions of macOS.
+        let (cocoa, posix) = unsafe { (NSCocoaErrorDomain, NSPOSIXErrorDomain) };
+        let has_no_trash = |code, domain| {
+            let error = NSError::new(code, domain);
+            TrashFailure::new(&error).has_no_trash
+        };
+        assert!(has_no_trash(NSFeatureUnsupportedError, cocoa));
+        assert!(!has_no_trash(NSFileWriteNoPermissionError, cocoa));
+        assert!(!has_no_trash(NSFeatureUnsupportedError, posix));
     }
 }

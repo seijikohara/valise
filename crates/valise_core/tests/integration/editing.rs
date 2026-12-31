@@ -15,13 +15,13 @@ use std::{
 use tempfile::TempDir;
 use valise_core::{
     AccessLists, Archive, Changes, Control, CreateFormat, CreateOptions, EditOptions, EntryKind,
-    Error, OpenOptions, Trash, create,
+    Error, OpenOptions, Trash, TrashError, create,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 use crate::common::{
-    MODIFIED, TarRecord, directory, extract, file, find, fixture, folder, hard_link, noise, open,
-    paths, read, read_with, replace, run, tar, trash, tree, write, zip,
+    MODIFIED, TarRecord, directory, extract, file, find, fixture, folder, hard_link, no_trash,
+    noise, not_replaced, open, paths, read, read_with, replace, run, tar, trash, tree, write, zip,
 };
 
 const PASSWORD: &str = "パスワード";
@@ -440,7 +440,7 @@ fn a_7z_archive_loses_one_file_of_a_block() {
             password: password.map(str::to_owned),
             replaces: true,
             trash: Some(Trash::new(|item| {
-                fs::remove_file(item).map_err(|error| error.to_string())
+                fs::remove_file(item).map_err(|error| TrashError::Failed(error.to_string()))
             })),
             ..CreateOptions::default()
         };
@@ -630,13 +630,10 @@ fn a_failure_keeps_the_old_archive() {
     renamed.rename(find(&archive, "docs"), "papers").unwrap();
 
     let failing = EditOptions {
-        trash: Some(Trash::new(|_| Err("The volume has no trash".to_owned()))),
+        trash: Some(no_trash()),
         ..EditOptions::default()
     };
-    let error = save(&renamed, &failing).unwrap_err();
-    let Error::NotReplaced { paths: kept, .. } = error else {
-        panic!("{error}");
-    };
+    let kept = not_replaced(save(&renamed, &failing).unwrap_err());
     assert_eq!(fs::read(&path).unwrap(), before);
 
     let control = Control::default();

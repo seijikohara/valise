@@ -6,13 +6,14 @@
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    fmt::Display,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex},
 };
 
 use gpui_kit::{App, Global, Window};
-use valise_core::{AccessLists, MacMetadata, Trash};
+use valise_core::{AccessLists, MacMetadata, Trash, TrashError};
 use valise_macos::PromisedFile;
 
 /// The function that gets the result of an operation. The call can come from another
@@ -106,11 +107,16 @@ impl Desktop for Mac {
     }
 
     fn move_to_trash(&self, file: &Path) -> Result<(), String> {
-        valise_macos::move_to_trash(file)
+        valise_macos::move_to_trash(file).map_err(|failure| failure.reason)
     }
 
     fn trash(&self) -> Trash {
-        Trash::new(valise_macos::move_to_trash)
+        Trash::new(|item| {
+            valise_macos::move_to_trash(item).map_err(|failure| match failure.has_no_trash {
+                true => TrashError::Missing(failure.reason),
+                false => TrashError::Failed(failure.reason),
+            })
+        })
     }
 
     fn recovery_folder(&self) -> Option<PathBuf> {
@@ -157,7 +163,7 @@ pub struct Pretend {
     pub trash_error: RefCell<Option<String>>,
     /// The names of the items that an operation replaced.
     pub replaced: Arc<Mutex<Vec<PathBuf>>>,
-    /// Why no replaced item can move to the trash.
+    /// Why the volume of the replaced items has no trash.
     pub replace_error: Arc<Mutex<Option<String>>>,
     pub recovery_folder: Option<PathBuf>,
     /// The apps for each extension. The first one is the default app.
@@ -183,12 +189,13 @@ impl Desktop for Pretend {
         let replaced = Arc::clone(&self.replaced);
         let replace_error = Arc::clone(&self.replace_error);
         Trash::new(move |item| {
-            let reason = replace_error.lock().map_err(|error| error.to_string())?;
+            let failed = |error: &dyn Display| TrashError::Failed(error.to_string());
+            let reason = replace_error.lock().map_err(|error| failed(&error))?;
             if let Some(reason) = &*reason {
-                return Err(reason.clone());
+                return Err(TrashError::Missing(reason.clone()));
             }
             let name = item.file_name().unwrap_or_default();
-            let mut replaced = replaced.lock().map_err(|error| error.to_string())?;
+            let mut replaced = replaced.lock().map_err(|error| failed(&error))?;
             replaced.push(name.into());
             Ok(())
         })

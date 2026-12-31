@@ -20,8 +20,8 @@ use unicode_normalization::UnicodeNormalization as _;
 
 use self::plan::{Plan, describe};
 use crate::{
-    AccessLists, Archive, Control, CreateFormat, CreateOptions, EntryId, EntryKind, Error, Level,
-    MacMetadata, OpenOptions, Progress, Trash,
+    AccessLists, Archive, Control, CreateFormat, CreateOptions, EntryId, EntryKind, Error,
+    ExistingItem, Level, MacMetadata, OpenOptions, Progress, Trash,
     archive::BUFFER_SIZE,
     control::Meter,
     create::{FoundItem, Job, METADATA_FOLDER, Source, Sources, measure},
@@ -78,9 +78,9 @@ pub struct EditOptions {
     /// The trash for the old archive. An error of the trash, or no trash at all, ends the
     /// operation, and the old archive stays.
     pub trash: Option<Trash>,
-    /// The files that Valise deletes if they cannot move to the trash. Ask the user after
+    /// The files that Valise deletes if their volume has no trash. Ask the user after
     /// [`Error::NotReplaced`], and pass the files of the error.
-    pub may_delete: Vec<PathBuf>,
+    pub may_delete: Vec<ExistingItem>,
     /// The folder for a small record of the running operation. [`crate::recover`] needs it
     /// after a crash to move the old archive back.
     pub recovery_folder: Option<PathBuf>,
@@ -336,8 +336,8 @@ impl Changes {
     ///
     /// Returns [`Error::PasswordRequired`] or [`Error::WrongPassword`] for an encrypted
     /// archive. Returns [`Error::NotSaved`] if the new archive is not intact. Returns
-    /// [`Error::NotReplaced`] if the old archive cannot move to the trash. Returns other
-    /// errors if a file is not readable. The old archive stays after each error.
+    /// [`Error::NotReplaced`] if the volume has no trash for the old archive, and
+    /// [`Error::TrashFailed`] if the archive cannot move to it. Returns other errors if a file is not readable. The old archive stays after each error.
     pub fn save(&self, options: &EditOptions, control: &Control) -> Result<(), Error> {
         control.check()?;
         let volumes = self.archive.volumes();
