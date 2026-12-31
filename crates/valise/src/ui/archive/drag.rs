@@ -169,6 +169,8 @@ impl ArchiveView {
         let options = ExtractOptions {
             password: self.password.clone(),
             includes_mac_metadata: Settings::get(cx).shows_mac_metadata,
+            // An access control list could prevent the change to the name of the Finder.
+            mac_metadata: Some(desktop::MAC_METADATA),
             recovery_folder: desktop::get(cx).recovery_folder(),
             ..ExtractOptions::default()
         };

@@ -318,7 +318,7 @@ impl SettingsView {
                 v_flex()
                     .child(check(
                         "default-omit-mac-files",
-                        "Mac metadata, such as .DS_Store",
+                        "Files that macOS adds, such as .DS_Store",
                         values.omits_mac_files,
                         |values, is_checked| values.omits_mac_files = is_checked,
                     ))

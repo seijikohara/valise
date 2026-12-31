@@ -73,6 +73,20 @@ fn the_choices_change_the_archive(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_metadata_of_the_mac_is_a_choice(cx: &mut TestAppContext) {
+    const TAG: &str = "com.apple.metadata:_kMDItemUserTags";
+    let (folder, mut window) = open_items(&["trip/plan.txt"], Values::default(), cx);
+    let plan = folder.path().join("trip/plan.txt");
+    let flags = rustix::fs::XattrFlags::empty();
+    rustix::fs::setxattr(&plan, TAG, b"Red", flags).unwrap();
+    window.click("keep-mac-metadata");
+    assert!(window.read(|view, _| view.form.keeps_mac_metadata));
+    window.click("create");
+    let path = folder.path().join("trip.zip");
+    assert_eq!(files(&path), ["__MACOSX/trip/._plan.txt", "trip/plan.txt"]);
+}
+
+#[gpui_kit::test]
 fn an_existing_archive_is_a_question(cx: &mut TestAppContext) {
     let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
     let path = folder.path().join("trip.zip");

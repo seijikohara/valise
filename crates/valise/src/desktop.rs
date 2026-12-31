@@ -12,7 +12,7 @@ use std::{
 };
 
 use gpui_kit::{App, Global, Window};
-use valise_core::Trash;
+use valise_core::{MacMetadata, Trash};
 use valise_macos::PromisedFile;
 
 /// The function that gets the result of an operation. The call can come from another
@@ -26,6 +26,14 @@ pub type OnDrop = Box<dyn Fn(usize, PathBuf, OnEnd) + Send + Sync>;
 
 /// The folder for the data of the app in the home folder.
 const DATA_FOLDER: &str = "Library/Application Support/Valise";
+
+/// The functions for the metadata of the Mac. They change only the files of an archive or of
+/// an extraction, so the tests use them too.
+pub const MAC_METADATA: MacMetadata = MacMetadata {
+    pack: valise_macos::pack_metadata,
+    unpack_attributes: valise_macos::unpack_attributes,
+    unpack_access_list: valise_macos::unpack_access_list,
+};
 
 /// The functions of macOS outside the windows of the app.
 pub trait Desktop {

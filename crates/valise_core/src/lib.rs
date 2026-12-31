@@ -48,6 +48,7 @@ mod error;
 mod extract;
 mod files;
 mod format;
+mod mac_metadata;
 mod safety;
 mod staging;
 mod tree;
@@ -65,6 +66,7 @@ pub use extract::{
     ConflictPolicy, ExtractOptions, Extraction, RefusedItem, Selection, available_space,
 };
 pub use files::{Trash, rename_new};
+pub use mac_metadata::MacMetadata;
 pub use safety::Refusal;
 pub use staging::{Recovery, recover};
 pub use tree::{Entry, EntryId, EntryKind};

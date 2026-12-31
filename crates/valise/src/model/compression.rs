@@ -6,7 +6,7 @@ use valise_core::{
     CreateFormat, CreateOptions, DEVELOPER_EXCLUSIONS, Level, MAC_EXCLUSIONS, NameIssue,
 };
 
-use crate::{format, settings::Values};
+use crate::{desktop::MAC_METADATA, format, settings::Values};
 
 /// The folders with files that programs can create again.
 const GENERATED_FOLDERS: [&str; 7] = [
@@ -40,6 +40,7 @@ pub struct Form {
     pub split: Split,
     /// The text for [`Split::Other`] in megabytes.
     pub part_size: String,
+    pub keeps_mac_metadata: bool,
     pub omits_mac_files: bool,
     pub omits_developer_files: bool,
 }
@@ -132,6 +133,7 @@ impl Form {
             encrypts_names: false,
             split: Split::None,
             part_size: String::new(),
+            keeps_mac_metadata: false,
             omits_mac_files: settings.omits_mac_files,
             omits_developer_files: settings.omits_developer_files,
         };
@@ -257,6 +259,7 @@ impl Form {
                 && self.encrypts_names
                 && self.format == CreateFormat::SevenZip,
             part_size: self.part_bytes().flatten(),
+            mac_metadata: self.keeps_mac_metadata.then_some(MAC_METADATA),
             exclusions: exclusions(self.omits_mac_files, self.omits_developer_files),
             ..CreateOptions::default()
         }

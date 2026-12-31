@@ -323,6 +323,7 @@ impl ExtractView {
                             let text =
                                 format!("Extracted {}", format::count(extraction.files, "file"));
                             let refused = extraction.refused.len();
+                            let without_metadata = extraction.without_metadata.len();
                             let trash_problem = job.read(cx).trash_problem().cloned();
                             let text = match (&damage, refused) {
                                 (Some(reason), _) => {
@@ -330,6 +331,10 @@ impl ExtractView {
                                 }
                                 (None, 0) => match &trash_problem {
                                     Some(problem) => format!("{text}. {problem}"),
+                                    None if without_metadata > 0 => {
+                                        let title = extraction::metadata_title(without_metadata);
+                                        format!("{text}. {title}")
+                                    }
                                     None => text,
                                 },
                                 (None, count) => {
@@ -343,6 +348,7 @@ impl ExtractView {
                                 items: extraction.items.clone(),
                                 has_problem: refused > 0
                                     || damage.is_some()
+                                    || without_metadata > 0
                                     || trash_problem.is_some(),
                             }
                         }

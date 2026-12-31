@@ -27,4 +27,5 @@ valise_macos.workspace = true
 anyhow.workspace = true
 encoding_rs.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
+rustix.workspace = true
 tempfile.workspace = true

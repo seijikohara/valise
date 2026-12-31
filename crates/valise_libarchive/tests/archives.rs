@@ -16,6 +16,8 @@ fn run(folder: &Path, program: &str, arguments: &[&str]) -> String {
     let output = Command::new(program)
         .args(arguments)
         .current_dir(folder)
+        // Without this variable, bsdtar adds files with the extended attributes.
+        .env("COPYFILE_DISABLE", "1")
         .env("LC_ALL", "en_US.UTF-8")
         .output()
         .expect("the program exists");
@@ -112,6 +114,19 @@ fn keeps_the_bytes_of_a_name_without_unicode() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].0.name, name);
     assert_eq!(entries[0].0.mode, 0o644);
+}
+
+#[test]
+fn the_metadata_of_the_mac_is_an_entry() {
+    let mut archive = tar_with_name(b"d/._a");
+    archive.truncate(512);
+    archive.extend(tar_with_name(b"d/a"));
+    let reader = Reader::from_stream(archive.as_slice(), None).expect("a tar archive");
+    let names: Vec<Vec<u8>> = entries(reader)
+        .into_iter()
+        .map(|(header, _)| header.name)
+        .collect();
+    assert_eq!(names, [&b"d/._a"[..], b"d/a"]);
 }
 
 #[test]

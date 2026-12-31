@@ -18,18 +18,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) use self::sources::{Source, SourceKind};
 pub use self::windows::{NameIssue, NameProblem};
 use self::{
     ahead::ReadAhead,
     parts::{PartWriter, part_path},
-    sources::{Source, SourceKind, Sources},
+    sources::Sources,
     windows::name_issues,
 };
 use crate::{
-    Control, Error,
+    Control, Error, MacMetadata,
     archive::BUFFER_SIZE,
     control::Meter,
     files::{Moves, Trash, exists},
+    mac_metadata,
     staging::Staging,
 };
 
@@ -45,6 +47,8 @@ pub const MAC_EXCLUSIONS: [&str; 6] = [
 /// The names of folders that contain the history of source code.
 pub const DEVELOPER_EXCLUSIONS: [&str; 3] = [".git", ".hg", ".svn"];
 
+/// The folder in the hidden folder for the metadata of the Mac.
+const METADATA_FOLDER: &str = "Mac metadata";
 /// The smallest size of a part in bytes. A smaller one would create thousands of
 /// files.
 const SMALLEST_PART: u64 = 64 << 10;
@@ -137,6 +141,9 @@ pub struct CreateOptions {
     /// Whether to change the names to NFC. Windows shows "が" in the form of some
     /// Mac programs as two characters.
     pub converts_names: bool,
+    /// The functions that keep Finder tags, other extended attributes, and access control
+    /// lists of files and folders. `None` creates an archive without them.
+    pub mac_metadata: Option<MacMetadata>,
     /// Whether the same files always result in the same archive. All items get the
     /// same time and simple permissions. A password still makes each archive
     /// different.
@@ -166,6 +173,7 @@ impl Default for CreateOptions {
             part_size: None,
             exclusions: MAC_EXCLUSIONS.map(str::to_owned).to_vec(),
             converts_names: true,
+            mac_metadata: None,
             is_reproducible: false,
             replaces: false,
             trash: None,
@@ -262,13 +270,13 @@ pub fn create(
     {
         return Err(Error::AlreadyExists(path.clone()));
     }
-    let Sources { items, skipped, .. } = Sources::find(paths, options, &existing, control)?;
+    let Sources {
+        mut items, skipped, ..
+    } = Sources::find(paths, options, &existing, control)?;
     if items.is_empty() {
         return Err(Error::NothingToCompress);
     }
-    let bytes = items.iter().map(Source::size).sum();
-    let files = items.iter().filter(|item| item.kind != SourceKind::Folder);
-    let files = files.count();
+    let (files, bytes) = measure(&items);
 
     let folder = destination
         .parent()
@@ -278,6 +286,11 @@ pub fn create(
         .file_name()
         .ok_or_else(|| Error::file(destination)(io::ErrorKind::InvalidInput.into()))?;
     let mut staging = Staging::new(folder, options.recovery_folder.as_deref())?;
+    if let Some(functions) = options.mac_metadata {
+        let folder = staging.path().join(METADATA_FOLDER);
+        items = mac_metadata::add_sources(items, functions, options.format, &folder, control)?;
+    }
+    let (all_files, all_bytes) = measure(&items);
     let part_size = options.part_size.map(|size| size.max(SMALLEST_PART));
     let output = PartWriter::new(staging.path().join(name), part_size);
     let write = |ahead: Option<&ReadAhead<'_>>| {
@@ -287,7 +300,7 @@ pub fn create(
             control,
             destination,
             ahead,
-            meter: RefCell::new(Meter::new(control, Some(bytes), Some(files))),
+            meter: RefCell::new(Meter::new(control, Some(all_bytes), Some(all_files))),
             failure: RefCell::new(None),
         };
         job.write(output)
@@ -313,6 +326,12 @@ pub fn create(
         bytes,
         skipped,
     })
+}
+
+/// Returns the number of files and links, and the size of their data.
+fn measure(items: &[Source]) -> (usize, u64) {
+    let files = items.iter().filter(|item| item.kind != SourceKind::Folder);
+    (files.count(), items.iter().map(Source::size).sum())
 }
 
 fn check_password(options: &CreateOptions) -> Result<(), Error> {

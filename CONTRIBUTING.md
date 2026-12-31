@@ -33,7 +33,7 @@ Add `--all` to draw the other states of the windows too. Use another folder for 
 | --- | --- |
 | `crates/valise_libarchive` | A safe interface to the libarchive of macOS |
 | `crates/valise_core` | Reads, tests, extracts, and creates archives. It contains no `unsafe` code and does not depend on GPUI. |
-| `crates/valise_macos` | The calls to macOS: services, drag to the Finder, default apps, settings, Trash, the single running app, and the question before the app quits. It does not depend on GPUI. |
+| `crates/valise_macos` | The calls to macOS: services, drag to the Finder, default apps, settings, Trash, metadata of the Mac, the single running app, and the question before the app quits. It does not depend on GPUI. |
 | `crates/valise` | The app: windows, menus, and settings |
 | `resources/Info.plist` | Declares the types of archives and the services |
 | `script/bundle` | Creates and signs the app bundle |
@@ -51,6 +51,7 @@ These modules contain the most important decisions:
 | `valise_core/src/extract.rs` | Writes the files to a hidden folder, and moves them to their place at the end |
 | `valise_core/src/safety.rs` | Decides which paths and links Valise refuses |
 | `valise_core/src/staging.rs` | Creates the hidden folders, and moves replaced items back after a crash |
+| `valise_core/src/mac_metadata.rs` | Finds and names the items with Finder tags and other metadata of the Mac |
 | `valise_core/src/encoding.rs` | Detects the encoding of the names |
 | `valise_core/src/volumes.rs` | Finds and joins the parts of a split archive |
 | `valise_core/src/format` | Reads each format |

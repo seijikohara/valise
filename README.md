@@ -26,7 +26,7 @@ A valise is a small travel bag, and the band in the window shows how much space 
 
 - **Look first:** Read the list, the sizes, and a preview of pictures and text before you extract anything. Then extract only the files that you need.
 - **Repair garbled names:** Some archives do not tell the encoding of their names. Valise shows the real names in each encoding, and you select the correct ones.
-- **Pack for the recipient:** Valise leaves out the metadata of the Mac. It also warns you about names that do not work on Windows.
+- **Pack for the recipient:** Valise leaves out the metadata of the Mac, or keeps Finder tags and other attributes if you want. It also warns you about names that do not work on Windows.
 - **Extract safely:** Valise refuses paths and links that lead out of the folder. It asks before it extracts content that is much larger than the archive.
 - **Many formats:** Read ZIP, 7z, RAR, tar, LZH, CAB, ISO, and more. Create ZIP, 7z, tar.gz, tar.xz, and tar.zst.
 - **Passwords and parts:** Create encrypted ZIP and 7z archives, and split an archive into parts.
@@ -154,7 +154,7 @@ The values come from a release build on December 31, 2026. These conditions appl
 - **Hidden names:** Only a 7z archive can hide the names of its files. A ZIP archive with a password shows them, and the targets of its links.
 - **Previews:** Valise shows pictures (PNG, JPEG, GIF, WebP, and SVG) and text. It reads up to 8 MiB of a file, and shows up to 1 MiB of text. A GIF shows only its first picture.
 - **Split archives:** Valise joins only the [naming schemes in the user guide](docs/guide.md#split-archives). It does not join, for example, a set of CAB files.
-- **Metadata:** A new archive does not contain Finder tags, extended attributes, and access control lists. Valise does not restore them either.
+- **Metadata of the Mac:** Valise neither keeps nor restores the metadata of symbolic links. It ignores the access control lists of a downloaded archive, because they can give access to other users.
 - **Volumes without a Trash:** Some volumes, such as network volumes, have no Trash. Valise asks before it deletes a replaced item on such a volume, and then starts the extraction or the compression again.
 - **Functions without a test by hand:** Only automated tests cover the drag to the Finder, the services, and the change of the default apps.
 - **Languages:** The app is available only in English.

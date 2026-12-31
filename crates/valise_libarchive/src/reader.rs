@@ -59,6 +59,10 @@ const RAW_FORMATS: [Support; 2] = [
     ffi::archive_read_support_format_raw,
 ];
 
+/// The formats in which libarchive hides the items with the metadata of the Mac, such as
+/// "._a".
+const FORMATS_WITH_METADATA: [&CStr; 2] = [c"tar", c"zip"];
+
 /// A stream that can change its position.
 pub trait Seekable: Read + Seek {}
 
@@ -161,6 +165,22 @@ impl<'a> Reader<'a> {
         for support in FILTERS.iter().chain(formats) {
             // SAFETY: The archive is new, and the reader frees it later.
             reader.check(unsafe { support(archive) })?;
+        }
+        for format in FORMATS_WITH_METADATA {
+            // The reader without other formats does not know them.
+            if formats.len() < FORMATS.len() {
+                break;
+            }
+            // SAFETY: The archive is new, and the texts end with a zero byte. The value null
+            // turns the option off.
+            reader.check(unsafe {
+                ffi::archive_read_set_format_option(
+                    archive,
+                    format.as_ptr(),
+                    c"mac-ext".as_ptr(),
+                    ptr::null(),
+                )
+            })?;
         }
         if let Some(password) = password.and_then(|password| CString::new(password).ok())
             && !password.is_empty()

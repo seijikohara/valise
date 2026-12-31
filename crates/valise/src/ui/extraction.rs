@@ -324,7 +324,19 @@ fn exceptions(extraction: &Extraction) -> Option<String> {
             "{items} got a number, because the archive contains several items with the same name."
         ));
     }
+    let without_metadata = extraction.without_metadata.len();
+    if without_metadata > 0 {
+        texts.push(metadata_title(without_metadata) + ".");
+    }
     (!texts.is_empty()).then(|| texts.join(" "))
+}
+
+/// Returns the number of items without the metadata of the Mac.
+pub fn metadata_title(count: usize) -> String {
+    format!(
+        "{} did not get the Mac metadata from the archive",
+        format::count(count, "item")
+    )
 }
 
 /// Returns the number of items that Valise did not extract.
@@ -349,6 +361,9 @@ mod tests {
         extraction.skipped = vec!["b".into(), "c".into()];
         let text = exceptions(&extraction).unwrap();
         assert!(text.starts_with("Skipped 2 existing items. 1 item got"));
+        extraction.without_metadata = vec!["b".into()];
+        let text = exceptions(&extraction).unwrap();
+        assert!(text.ends_with("1 item did not get the Mac metadata from the archive."));
     }
 
     #[test]

@@ -59,6 +59,7 @@ impl CompressView {
             .child(self.render_format(is_editing, cx))
             .child(self.render_password(is_editing, cx))
             .child(self.render_split(is_editing, cx))
+            .child(self.render_metadata(is_editing, cx))
             .child(self.render_exclusions(is_editing, cx))
             .children(issues.map(|issues| {
                 notice(
@@ -358,13 +359,40 @@ impl CompressView {
         )
     }
 
+    fn render_metadata(
+        &self,
+        is_editing: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let keep = Checkbox::new("keep-mac-metadata")
+            .label("Keep Mac metadata")
+            .checked(self.form.keeps_mac_metadata)
+            .disabled(!is_editing)
+            .on_change(cx.listener(|this, is_checked: &bool, window, cx| {
+                this.change(|form| form.keeps_mac_metadata = *is_checked, window, cx);
+            }));
+        let advice = if self.form.keeps_mac_metadata {
+            "Computers without macOS show the metadata as additional files"
+        } else {
+            "Finder tags, extended attributes, and access control lists"
+        };
+        field(
+            "Metadata",
+            v_flex()
+                .gap_1()
+                .child(line(keep))
+                .child(caption(advice, cx)),
+            cx,
+        )
+    }
+
     fn render_exclusions(
         &self,
         is_editing: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let mac = Checkbox::new("omit-mac-files")
-            .label("Mac metadata, such as .DS_Store")
+            .label("Files that macOS adds, such as .DS_Store")
             .checked(self.form.omits_mac_files)
             .disabled(!is_editing)
             .on_change(cx.listener(|this, is_checked: &bool, window, cx| {

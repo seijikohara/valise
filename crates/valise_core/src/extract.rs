@@ -26,11 +26,12 @@ use std::{
 use rustix::{fs::XattrFlags, io::Errno};
 
 use crate::{
-    Archive, Control, Entry, EntryId, EntryKind, Error, Refusal, Trash,
+    Archive, Control, Entry, EntryId, EntryKind, Error, MacMetadata, Refusal, Trash,
     archive::{BUFFER_SIZE, check_found},
     control::Meter,
     files::{Moves, create_unique, exists, identity},
     format::{Data, Flow, Wanted},
+    mac_metadata,
     safety::{Found, LONGEST_PATH, resolve_link},
     staging::Staging,
     volumes,
@@ -53,6 +54,8 @@ const RESERVE_SHARE: u64 = 100;
 const QUARANTINE: &str = "com.apple.quarantine";
 /// The folder in the hidden folder for the new items.
 const NEW_FOLDER: &str = "items";
+/// The folder in the hidden folder for the metadata of the Mac.
+const METADATA_FOLDER: &str = "Mac metadata";
 /// The longest quarantine attribute that the extraction copies, in bytes.
 const LONGEST_QUARANTINE: usize = 4096;
 
@@ -106,6 +109,14 @@ pub struct ExtractOptions {
     /// Whether the extraction contains the files that macOS made for its own use, such
     /// as "`__MACOSX`". An item in [`Selection::Items`] is always part of it.
     pub includes_mac_metadata: bool,
+    /// The functions that restore Finder tags and other extended attributes. They have no
+    /// effect together with `includes_mac_metadata`, because the metadata is then a part of
+    /// the new items.
+    pub mac_metadata: Option<MacMetadata>,
+    /// Whether `mac_metadata` also restores access control lists. Such a list can prevent a
+    /// later change of the new item. The extraction ignores the lists of an archive with
+    /// the quarantine attribute, because they can give access to other users.
+    pub restores_access_lists: bool,
     /// Whether the content can be much larger than the archive. Ask the user after
     /// [`Error::SuspiciousSize`].
     pub allows_suspicious_size: bool,
@@ -131,6 +142,9 @@ pub struct Extraction {
     pub renamed: Vec<PathBuf>,
     /// The existing items that [`ConflictPolicy::Skip`] left unchanged.
     pub skipped: Vec<PathBuf>,
+    /// The new items that did not get their metadata of the Mac, for example because the
+    /// metadata is damaged.
+    pub without_metadata: Vec<PathBuf>,
 }
 
 /// An item that Valise did not extract.
@@ -258,6 +272,7 @@ impl Archive {
         writer.add_items(&layout.tops)?;
         writer.write_files(control)?;
         writer.write_links(control)?;
+        writer.restore_attributes(control)?;
         writer.finish_folders()?;
         control.check()?;
         if writer.tops.is_empty() {
@@ -271,6 +286,7 @@ impl Archive {
             root,
             mut tops,
             quarantine,
+            metadata,
             ..
         } = writer;
         tops.sort_unstable();
@@ -289,6 +305,21 @@ impl Archive {
         )?;
         result.skipped.extend(placed.skipped);
         let placed = placed.items;
+        result.without_metadata = metadata.failures;
+        // A list can forbid the move of an item, so this step comes after the moves. The
+        // content of a folder stands before the folder.
+        if let Some(functions) = options.mac_metadata {
+            for (item, source) in metadata.access_lists.iter().rev() {
+                let Some(path) = final_paths(std::slice::from_ref(item), &placed).pop() else {
+                    continue;
+                };
+                if let Err(error) = (functions.unpack_access_list)(source, &path) {
+                    log::warn!("{} has no access list: {error}", path.display());
+                    result.without_metadata.push(item.clone());
+                }
+            }
+        }
+        result.without_metadata = final_paths(&result.without_metadata, &placed);
         result.refused = refused;
         result.renamed = final_paths(&renamed, &placed);
         result.files = files;
@@ -434,7 +465,28 @@ struct StagingWriter<'a> {
     tops: Vec<PathBuf>,
     /// The new items that got a number.
     renamed: Vec<PathBuf>,
+    metadata: Metadata,
     files: usize,
+    bytes: u64,
+}
+
+/// The metadata of the Mac during an extraction.
+#[derive(Default)]
+struct Metadata {
+    /// The folder for the files with metadata.
+    folder: PathBuf,
+    /// The items with metadata in the archive, and the items that they belong to.
+    owners: HashMap<EntryId, EntryId>,
+    /// The new path of each item that metadata belongs to. A folder stands before its
+    /// content.
+    paths: Vec<(EntryId, PathBuf)>,
+    /// The files with metadata for these items.
+    files: HashMap<EntryId, PathBuf>,
+    /// The new items with an access control list, and the files with their metadata.
+    access_lists: Vec<(PathBuf, PathBuf)>,
+    /// The new items that did not get their metadata.
+    failures: Vec<PathBuf>,
+    /// The size of the files with metadata.
     bytes: u64,
 }
 
@@ -495,6 +547,13 @@ impl<'a> StagingWriter<'a> {
             root.push(name);
             fs::create_dir(&root).map_err(Error::file(&root))?;
         }
+        let mut metadata = Metadata::default();
+        if options.mac_metadata.is_some() && !options.includes_mac_metadata {
+            let found = mac_metadata::find(archive).into_iter();
+            metadata.owners = found.map(|(owner, id)| (id, owner)).collect();
+            metadata.folder = staging.path().join(METADATA_FOLDER);
+            fs::create_dir(&metadata.folder).map_err(Error::file(&metadata.folder))?;
+        }
         Ok(Self {
             archive,
             options,
@@ -510,6 +569,7 @@ impl<'a> StagingWriter<'a> {
             refused: Vec::new(),
             tops: Vec::new(),
             renamed: Vec::new(),
+            metadata,
             files: 0,
             bytes: 0,
         })
@@ -607,7 +667,9 @@ impl<'a> StagingWriter<'a> {
         let archive = self.archive;
         let links = self.symlinks.iter().map(|(id, _)| *id);
         let unknown_links = links.filter(|id| archive.entry(*id).link_target.is_none());
-        let ids: Vec<EntryId> = self.targets.keys().copied().chain(unknown_links).collect();
+        let mut ids: Vec<EntryId> = self.targets.keys().copied().chain(unknown_links).collect();
+        let metadata = self.wanted_metadata(&ids);
+        ids.extend(metadata.keys());
         let by_record: HashMap<usize, EntryId> = ids
             .iter()
             .filter_map(|id| Some((archive.entry(*id).record?, *id)))
@@ -629,9 +691,12 @@ impl<'a> StagingWriter<'a> {
             &mut |record, data| {
                 let id = by_record[&record];
                 meter.start_item(|| archive.entry_path(id))?;
-                match self.targets.remove(&id) {
-                    Some(paths) => self.write_file(id, paths, data, &mut buffer, &mut meter),
-                    None => read_target(data, control).map(|target| {
+                match (self.targets.remove(&id), metadata.get(&id)) {
+                    (Some(paths), _) => self.write_file(id, paths, data, &mut buffer, &mut meter),
+                    (None, Some(owner)) => {
+                        self.write_metadata(*owner, data, &mut buffer, &mut meter)
+                    }
+                    (None, None) => read_target(data, control).map(|target| {
                         link_targets.insert(id, target);
                     }),
                 }
@@ -643,6 +708,109 @@ impl<'a> StagingWriter<'a> {
         check_found(&wanted)?;
         meter.finish();
         self.link_targets = link_targets;
+        Ok(())
+    }
+
+    /// Returns the items with metadata for the new items. `ids` contains the other items
+    /// that the extraction reads.
+    fn wanted_metadata(&self, ids: &[EntryId]) -> HashMap<EntryId, EntryId> {
+        let archive = self.archive;
+        let read: HashSet<EntryId> = ids.iter().copied().collect();
+        // The metadata alone is no reason to ask for a password.
+        let has_password =
+            self.options.password.is_some() || ids.iter().any(|id| archive.entry(*id).is_encrypted);
+        let folders = self.folders.iter().map(|(id, _)| *id);
+        let files = self.targets.values().flatten().map(|(id, _)| *id);
+        let owners: HashSet<EntryId> = folders.chain(files).collect();
+        let metadata = self.metadata.owners.iter();
+        metadata
+            .filter(|(id, owner)| {
+                owners.contains(owner)
+                    && !read.contains(id)
+                    && (has_password || !archive.entry(**id).is_encrypted)
+            })
+            .map(|(id, owner)| (*id, *owner))
+            .collect()
+    }
+
+    /// Writes metadata into its own file. Ignores an item with another content. A damage of
+    /// the metadata does not end the extraction.
+    fn write_metadata(
+        &mut self,
+        owner: EntryId,
+        data: &mut Data<'_>,
+        buffer: &mut [u8],
+        meter: &mut Meter,
+    ) -> Result<(), Error> {
+        let path = self
+            .metadata
+            .folder
+            .join(self.metadata.files.len().to_string());
+        let mut file = File::create(&path).map_err(Error::file(&path))?;
+        let mut start = Vec::new();
+        let mut is_damaged = false;
+        loop {
+            let count = match data(buffer) {
+                Ok(count) => count,
+                Err(error @ Error::Damaged { .. }) => {
+                    log::warn!("cannot read the metadata of an item: {error}");
+                    is_damaged = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
+            if count == 0 {
+                break;
+            }
+            meter.advance(count)?;
+            let missing = mac_metadata::MAGIC.len() - start.len();
+            start.extend_from_slice(&buffer[..count.min(missing)]);
+            self.metadata.bytes += count as u64;
+            self.limit
+                .check(self.bytes.saturating_add(self.metadata.bytes))?;
+            file.write_all(&buffer[..count])
+                .map_err(Error::file(&path))?;
+        }
+        if is_damaged || start == mac_metadata::MAGIC {
+            self.metadata.files.insert(owner, path);
+        }
+        Ok(())
+    }
+
+    /// Sets the extended attributes of the new files and folders. This step comes before
+    /// the times and the permissions of the folders.
+    fn restore_attributes(&mut self, control: &Control) -> Result<(), Error> {
+        let Some(functions) = self.options.mac_metadata else {
+            return Ok(());
+        };
+        let mut paths = self.folders.clone();
+        paths.append(&mut self.metadata.paths);
+        paths.retain(|(id, _)| self.metadata.files.contains_key(id));
+        for (id, path) in paths {
+            control.check()?;
+            let source = &self.metadata.files[&id];
+            match (functions.unpack_attributes)(source, &path) {
+                Ok(has_list) => {
+                    if has_list && self.options.restores_access_lists && self.quarantine.is_none() {
+                        self.metadata
+                            .access_lists
+                            .push((path.clone(), source.clone()));
+                    }
+                }
+                Err(error) => {
+                    log::warn!("{} has no metadata: {error}", path.display());
+                    self.metadata.failures.push(path.clone());
+                }
+            }
+            if self.archive.entry(id).kind != EntryKind::Folder {
+                // The new attributes change the time.
+                File::open(&path)
+                    .and_then(|file| {
+                        self.set_attributes(&file, id, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
+                    })
+                    .map_err(Error::file(&path))?;
+            }
+        }
         Ok(())
     }
 
@@ -659,7 +827,8 @@ impl<'a> StagingWriter<'a> {
             if let Some(original) = &written {
                 let created = create_unique(&path, false, |path| fs::hard_link(original, path));
                 if !created.as_ref().is_err_and(is_unsupported) {
-                    if self.accept(link, &path, created)?.is_some() {
+                    if let Some(((), path)) = self.accept(link, &path, created)? {
+                        self.metadata.paths.push((link, path));
                         self.files += 1;
                     }
                     continue;
@@ -695,6 +864,7 @@ impl<'a> StagingWriter<'a> {
             }
             self.set_attributes(&file, id, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
                 .map_err(Error::file(&path))?;
+            self.metadata.paths.push((link, path));
             self.files += 1;
         }
         Ok(())
@@ -713,7 +883,8 @@ impl<'a> StagingWriter<'a> {
                 return Ok(());
             }
             self.bytes += count as u64;
-            self.limit.check(self.bytes)?;
+            self.limit
+                .check(self.bytes.saturating_add(self.metadata.bytes))?;
             file.write_all(&buffer[..count])
                 .map_err(Error::file(path))?;
         }

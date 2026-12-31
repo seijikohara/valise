@@ -6,5 +6,6 @@ mod common;
 mod creation;
 mod disk_images;
 mod extraction;
+mod metadata;
 mod reading;
 mod recovery;

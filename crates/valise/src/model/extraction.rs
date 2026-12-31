@@ -95,6 +95,8 @@ impl ExtractJob {
         let options = ExtractOptions {
             password,
             includes_mac_metadata: Settings::get(cx).shows_mac_metadata,
+            mac_metadata: Some(desktop::MAC_METADATA),
+            restores_access_lists: true,
             trash: Some(desktop.trash()),
             recovery_folder: desktop.recovery_folder(),
             ..ExtractOptions::default()

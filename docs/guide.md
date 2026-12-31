@@ -90,6 +90,9 @@ A narrow window hides some columns. Make the window wider to see them.
 Many archives from a Mac contain files that only the Finder needs, such as `.DS_Store` and `__MACOSX`.
 Valise hides them. To see them, press <kbd>⇧⌘.</kbd>. Valise remembers your choice.
 
+While the files are visible, an extraction writes them next to your files.
+While they are hidden, an extraction [restores the Finder tags and other attributes](#what-the-extracted-files-keep) that they contain.
+
 ### The details and the preview
 
 The details on the right describe the selected item, or the archive if nothing is selected.
@@ -175,9 +178,14 @@ On a disk with less than 25 GiB, 1% of the disk stays free.
 | Time of the last change | Valise restores it |
 | Permissions | Valise restores them, but you can always read and write your files. Other users never get write access. |
 | Download mark of macOS (quarantine) | Each file gets the mark of the archive, so macOS checks extracted apps as usual |
-| Metadata of the Mac | Valise leaves it out while the metadata is hidden |
+| Finder tags and other extended attributes | Valise restores them while the [metadata of the Mac](#metadata-of-the-mac) is hidden. A symbolic link gets none. |
+| Access control lists | Valise restores them together with the extended attributes, except in two cases: a downloaded archive, and a drag to the Finder |
+| Files such as `.DS_Store` | Valise leaves them out while the metadata of the Mac is hidden |
 | Hard links | Valise restores them. On a volume without hard links, such as exFAT, each name gets its own copy of the file. |
-| Owner, extended attributes, access control lists | Valise does not restore them |
+| Owner | The new files belong to you |
+
+An access control list can give access to other users, so Valise ignores the lists of an archive with the download mark.
+If an item does not get its metadata, for example because the metadata is damaged, a message shows the number of these items.
 
 ## What Valise does not extract
 
@@ -304,14 +312,26 @@ If the whole archive fits into one part, Valise creates a normal file.
 
 | Option | Default | Valise leaves out |
 | --- | --- | --- |
-| **Mac metadata, such as .DS_Store** | On | `.DS_Store`, files that start with `._`, `__MACOSX`, `.Spotlight-V100`, `.Trashes`, `.fseventsd` |
+| **Files that macOS adds, such as .DS_Store** | On | `.DS_Store`, files that start with `._`, `__MACOSX`, `.Spotlight-V100`, `.Trashes`, `.fseventsd` |
 | **Developer folders, such as .git, node_modules, and target** | Off | `.git`, `.hg`, `.svn`, `node_modules`, `target`, `.venv`, `__pycache__`, `.gradle`, `.next`, `DerivedData` |
 
 The second option compares only the names. It also leaves out your own folder with the name `target`.
 The bottom of the window shows how many items stay outside.
 
-An archive never contains Finder tags, extended attributes, and access control lists.
 A symbolic link stays a link.
+
+### Keep the metadata of the Mac
+
+Select **Keep Mac metadata** to include Finder tags, other extended attributes, and access control lists of files and folders. The option is off for each new archive.
+
+| Format | Place of the metadata |
+| --- | --- |
+| ZIP and 7z | The folder `__MACOSX` |
+| tar.gz, tar.xz, and tar.zst | A file next to each item, such as `._a.txt` for `a.txt` |
+
+- **On a Mac:** Valise restores the metadata of all formats. The program `ditto` restores it from ZIP, and the program `tar` restores it from tar.gz and tar.xz.
+- **On other computers:** The metadata appears as additional files. Leave the option off if the recipient does not use a Mac.
+- **Symbolic links:** The archive does not contain their metadata.
 
 ### Check the names for Windows
 
@@ -419,7 +439,7 @@ Each new archive starts with these options. You can change them for one archive 
 | --- | --- |
 | **Format** | **ZIP** |
 | **Compression** | **Normal** |
-| **Mac metadata, such as .DS_Store** | On |
+| **Files that macOS adds, such as .DS_Store** | On |
 | **Developer folders, such as .git and target** | Off |
 
 ### File types
