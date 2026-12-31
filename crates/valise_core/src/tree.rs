@@ -8,6 +8,7 @@ use unicode_normalization::{UnicodeNormalization as _, is_nfc};
 use crate::{
     Control, Error, NameEncoding, Refusal,
     files::numbered,
+    mac_metadata::{FOLDER as METADATA_FOLDER, PREFIX as METADATA_PREFIX},
     safety::{Found, LONGEST_PATH, resolve_link, split_path},
 };
 
@@ -81,6 +82,10 @@ pub struct Entry {
     pub(crate) record: Option<usize>,
     /// The item with the data of a hard link.
     pub(crate) original: Option<EntryId>,
+    /// See [`Record::is_apple_double`].
+    pub(crate) is_apple_double: Option<bool>,
+    /// Whether the folder is "`__MACOSX`" or a folder in it, and contains only metadata.
+    pub(crate) is_metadata_folder: bool,
 }
 
 impl Entry {
@@ -100,6 +105,8 @@ impl Entry {
             refusal: None,
             record: None,
             original: None,
+            is_apple_double: None,
+            is_metadata_folder: false,
         }
     }
 
@@ -110,14 +117,28 @@ impl Entry {
         self.size = record.size;
         self.compressed_size = record.compressed_size;
         self.is_encrypted = record.is_encrypted;
+        self.is_apple_double = record.is_apple_double;
     }
 
     /// Returns whether macOS made the item only for its own use, such as
     /// ".`DS_Store`" and "`__MACOSX`".
+    ///
+    /// A user can give the name of a file with metadata to an ordinary file. Some formats
+    /// show the content only during an extraction, so the function then trusts the name. See
+    /// [`crate::Extraction::hidden_files`].
     pub fn is_mac_metadata(&self) -> bool {
         self.name == ".DS_Store"
-            || (self.name.starts_with("._") && self.kind == EntryKind::File)
-            || (self.name == "__MACOSX" && self.parent.is_none())
+            || self.is_metadata_folder
+            || (self.has_metadata_name() && self.is_apple_double != Some(false))
+    }
+
+    /// Returns whether only the name tells that the file contains metadata.
+    pub(crate) fn can_be_ordinary(&self) -> bool {
+        self.has_metadata_name() && self.is_apple_double.is_none()
+    }
+
+    fn has_metadata_name(&self) -> bool {
+        self.name.starts_with(METADATA_PREFIX) && self.kind == EntryKind::File
     }
 }
 
@@ -141,7 +162,7 @@ impl RawName {
         to_nfc(name)
     }
 
-    fn bytes(&self) -> &[u8] {
+    pub fn bytes(&self) -> &[u8] {
         match self {
             Self::Unicode(name) => name.as_bytes(),
             Self::Bytes(name) => name,
@@ -155,7 +176,7 @@ impl RawName {
 
     /// Returns the bytes of the path without the parts that have no meaning. Two
     /// records with equal bytes describe the same item.
-    fn path(&self) -> Box<[u8]> {
+    pub fn path(&self) -> Box<[u8]> {
         let parts = self.bytes().split(|byte| *byte == b'/');
         let parts: Vec<&[u8]> = parts
             .filter(|part| !part.is_empty() && *part != b".")
@@ -195,6 +216,9 @@ pub(crate) struct Record {
     pub is_encrypted: bool,
     /// Whether a program for MS-DOS or Windows made the record.
     pub is_from_windows: bool,
+    /// Whether a file with the name of metadata has the format AppleDouble. `None` means that
+    /// the list does not show the content.
+    pub is_apple_double: Option<bool>,
 }
 
 /// The items of an archive with decoded names.
@@ -202,6 +226,9 @@ pub(crate) struct Record {
 pub(crate) struct Tree {
     pub entries: Vec<Entry>,
     pub roots: Vec<EntryId>,
+    /// The item that each record describes. A later record can replace the data of an
+    /// earlier one, and both describe the same item. A record of the root has no item.
+    pub owners: Vec<Option<EntryId>>,
 }
 
 /// The first number for an item with the name of another one.
@@ -250,6 +277,7 @@ impl Tree {
             tree: Self {
                 entries: Vec::with_capacity(records.len()),
                 roots: Vec::new(),
+                owners: Vec::with_capacity(records.len()),
             },
             names: HashMap::with_capacity(records.len()),
             equal_names: HashMap::new(),
@@ -259,7 +287,8 @@ impl Tree {
         };
         for index in 0..records.len() {
             control.check()?;
-            builder.add(index);
+            let owner = builder.add(index);
+            builder.tree.owners.push(owner);
             if builder.tree.entries.len() > MAXIMUM_ENTRIES {
                 return Err(Error::TooManyItems);
             }
@@ -268,6 +297,7 @@ impl Tree {
         builder.check_links(control)?;
         let mut tree = builder.tree;
         tree.add_folder_sizes();
+        tree.mark_metadata_folders();
         Ok(tree)
     }
 
@@ -296,6 +326,28 @@ impl Tree {
         parts
     }
 
+    /// Finds the folders that contain only metadata.
+    fn mark_metadata_folders(&mut self) {
+        // A folder always stands before its content.
+        for index in 0..self.entries.len() {
+            let entry = &self.entries[index];
+            let is_in_metadata = match entry.parent {
+                Some(parent) => self.get(parent).is_metadata_folder,
+                None => entry.name == METADATA_FOLDER,
+            };
+            self.entries[index].is_metadata_folder =
+                is_in_metadata && entry.kind == EntryKind::Folder;
+        }
+        for index in (0..self.entries.len()).rev() {
+            let entry = &self.entries[index];
+            if let Some(parent) = entry.parent
+                && !entry.is_mac_metadata()
+            {
+                self.entries[parent.index()].is_metadata_folder = false;
+            }
+        }
+    }
+
     /// Adds the sizes of the content to each folder.
     fn add_folder_sizes(&mut self) {
         // A folder always stands before its content.
@@ -317,8 +369,9 @@ impl Tree {
 }
 
 impl Builder<'_> {
-    /// Adds a record. A record that only describes the root has no effect.
-    fn add(&mut self, index: usize) {
+    /// Adds a record, and returns its item. A record that only describes the root has no
+    /// effect.
+    fn add(&mut self, index: usize) -> Option<EntryId> {
         let (record, encoding) = (&self.records[index], self.encoding);
         let mut path = record.name.decode(encoding);
         // Some old programs for Windows write their own separator.
@@ -352,6 +405,7 @@ impl Builder<'_> {
             link_target,
             refusal,
             record: Some(index),
+            is_apple_double: record.is_apple_double,
             ..Entry::folder("", None)
         };
         let position = split_path(&path).and_then(|parts| match parts.split_last() {
@@ -359,16 +413,12 @@ impl Builder<'_> {
             Some((name, folders)) => Ok(Some((*name, self.folder(folders)?))),
         });
         match position {
-            Ok(None) => {}
+            Ok(None) => None,
             Ok(Some((name, parent))) if kind == EntryKind::HardLink => {
-                self.insert_hard_link(entry, name, parent, &path);
+                Some(self.insert_hard_link(entry, name, parent, &path))
             }
-            Ok(Some((name, parent))) => {
-                self.insert(entry, name, parent, &path);
-            }
-            Err(refusal) => {
-                self.refuse(entry, &path, refusal);
-            }
+            Ok(Some((name, parent))) => Some(self.insert(entry, name, parent, &path)),
+            Err(refusal) => Some(self.refuse(entry, &path, refusal)),
         }
     }
 
@@ -497,7 +547,13 @@ impl Builder<'_> {
 
     /// Adds a hard link, and notes which file it shares. A later record with the path
     /// of the file does not change the link.
-    fn insert_hard_link(&mut self, entry: Entry, name: &str, parent: Option<EntryId>, path: &str) {
+    fn insert_hard_link(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        parent: Option<EntryId>,
+        path: &str,
+    ) -> EntryId {
         let target = self.target(entry.record).ok();
         let file = target.and_then(|id| match self.tree.get(id).kind {
             EntryKind::File => self.tree.get(id).record,
@@ -513,14 +569,17 @@ impl Builder<'_> {
             }
         }
         // GNU tar writes a link to itself if the user names a file twice.
-        if target.is_some() && self.is_link_to_itself(entry.record) {
-            return;
+        if let Some(target) = target
+            && self.is_link_to_itself(entry.record)
+        {
+            return target;
         }
         let id = self.insert(entry, name, parent, path);
         match file {
             Some(file) => self.links.insert(id, file),
             None => self.links.remove(&id),
         };
+        id
     }
 
     /// Finds the data of each hard link.
@@ -676,6 +735,7 @@ mod tests {
             mode: None,
             is_encrypted: false,
             is_from_windows: false,
+            is_apple_double: None,
         }
     }
 
@@ -960,6 +1020,6 @@ mod tests {
             .filter(|entry| entry.is_mac_metadata())
             .map(|entry| entry.name.as_str())
             .collect();
-        assert_eq!(metadata, ["__MACOSX", "._b", ".DS_Store"]);
+        assert_eq!(metadata, ["__MACOSX", "a", "._b", ".DS_Store"]);
     }
 }

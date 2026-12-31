@@ -5,11 +5,11 @@
 
 mod ahead;
 mod parts;
-mod seven_zip;
+pub(crate) mod seven_zip;
 mod sources;
-mod tar;
+pub(crate) mod tar;
 mod windows;
-mod zip;
+pub(crate) mod zip;
 
 use std::{
     cell::RefCell,
@@ -18,18 +18,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) use self::sources::{FoundItem, Source, SourceKind, Sources, Unreadable};
+pub use self::sources::{LeftOutItem, LeftOutReason};
 pub use self::windows::{NameIssue, NameProblem};
 use self::{
     ahead::ReadAhead,
     parts::{PartWriter, part_path},
-    sources::{Source, SourceKind, Sources},
     windows::name_issues,
 };
 use crate::{
-    Control, Error,
+    Control, Error, MacMetadata,
     archive::BUFFER_SIZE,
     control::Meter,
-    files::{Moves, exists},
+    files::{ExistingItem, Moves, Trash, exists, sync},
+    mac_metadata,
     staging::Staging,
 };
 
@@ -45,6 +47,8 @@ pub const MAC_EXCLUSIONS: [&str; 6] = [
 /// The names of folders that contain the history of source code.
 pub const DEVELOPER_EXCLUSIONS: [&str; 3] = [".git", ".hg", ".svn"];
 
+/// The folder in the hidden folder for the metadata of the Mac.
+pub(crate) const METADATA_FOLDER: &str = "Mac metadata";
 /// The smallest size of a part in bytes. A smaller one would create thousands of
 /// files.
 const SMALLEST_PART: u64 = 64 << 10;
@@ -137,12 +141,22 @@ pub struct CreateOptions {
     /// Whether to change the names to NFC. Windows shows "が" in the form of some
     /// Mac programs as two characters.
     pub converts_names: bool,
+    /// The functions that keep Finder tags, other extended attributes, and access control
+    /// lists of files and folders. `None` creates an archive without them.
+    pub mac_metadata: Option<MacMetadata>,
     /// Whether the same files always result in the same archive. All items get the
     /// same time and simple permissions. A password still makes each archive
     /// different.
     pub is_reproducible: bool,
-    /// Whether the new archive replaces an existing file.
+    /// Whether the new archive replaces an existing file. The existing file moves to
+    /// `trash` after the new archive is complete.
     pub replaces: bool,
+    /// The trash for the replaced file. An error of the trash, or no trash at all, ends
+    /// the creation, and the existing file stays.
+    pub trash: Option<Trash>,
+    /// The existing files that Valise deletes if their volume has no trash. Ask the
+    /// user after [`Error::NotReplaced`], and pass the files of the error.
+    pub may_delete: Vec<ExistingItem>,
     /// The folder for a small record of the running operation. [`crate::recover`] needs
     /// it after a crash to move the replaced archive back. Without the record, the
     /// archive stays in a hidden folder.
@@ -159,8 +173,11 @@ impl Default for CreateOptions {
             part_size: None,
             exclusions: MAC_EXCLUSIONS.map(str::to_owned).to_vec(),
             converts_names: true,
+            mac_metadata: None,
             is_reproducible: false,
             replaces: false,
+            trash: None,
+            may_delete: Vec::new(),
             recovery_folder: None,
         }
     }
@@ -217,13 +234,14 @@ pub fn survey(
 ) -> Result<Survey, Error> {
     let sources = Sources::find(paths, options, &[], control)?;
     let files = sources.files();
+    let skipped = sources.special();
     Ok(Survey {
         files,
         folders: sources.items.len() - files,
         bytes: sources.bytes(),
         issues: name_issues(sources.items.iter().map(|item| item.name.as_str())),
-        excluded: sources.excluded,
-        skipped: sources.skipped,
+        excluded: sources.left_out.len() - skipped.len(),
+        skipped,
     })
 }
 
@@ -237,7 +255,8 @@ pub fn survey(
 ///
 /// Returns [`Error::AlreadyExists`] if the destination exists and the options do not
 /// replace it. Returns [`Error::ReplacesSource`] if the archive would replace a file from
-/// its own content. Returns other errors if the format does not support a password, or if
+/// its own content. Returns [`Error::NotReplaced`] if the volume has no trash for the
+/// existing file, and [`Error::TrashFailed`] if the file cannot move to it. Returns other errors if the format does not support a password, or if
 /// a file is not readable.
 pub fn create(
     paths: &[PathBuf],
@@ -252,13 +271,13 @@ pub fn create(
     {
         return Err(Error::AlreadyExists(path.clone()));
     }
-    let Sources { items, skipped, .. } = Sources::find(paths, options, &existing, control)?;
+    let sources = Sources::find(paths, options, &existing, control)?;
+    let skipped = sources.special();
+    let mut items = sources.items;
     if items.is_empty() {
         return Err(Error::NothingToCompress);
     }
-    let bytes = items.iter().map(Source::size).sum();
-    let files = items.iter().filter(|item| item.kind != SourceKind::Folder);
-    let files = files.count();
+    let (files, bytes) = measure(&items);
 
     let folder = destination
         .parent()
@@ -268,6 +287,11 @@ pub fn create(
         .file_name()
         .ok_or_else(|| Error::file(destination)(io::ErrorKind::InvalidInput.into()))?;
     let mut staging = Staging::new(folder, options.recovery_folder.as_deref())?;
+    if let Some(functions) = options.mac_metadata {
+        let folder = staging.path().join(METADATA_FOLDER);
+        items = mac_metadata::add_sources(items, functions, options.format, &folder, control)?;
+    }
+    let (all_files, all_bytes) = measure(&items);
     let part_size = options.part_size.map(|size| size.max(SMALLEST_PART));
     let output = PartWriter::new(staging.path().join(name), part_size);
     let write = |ahead: Option<&ReadAhead<'_>>| {
@@ -277,7 +301,7 @@ pub fn create(
             control,
             destination,
             ahead,
-            meter: RefCell::new(Meter::new(control, Some(bytes), Some(files))),
+            meter: RefCell::new(Meter::new(control, Some(all_bytes), Some(all_files))),
             failure: RefCell::new(None),
         };
         job.write(output)
@@ -290,7 +314,14 @@ pub fn create(
     }?;
     control.check()?;
 
-    let paths = place(&new_paths, folder, options, destination, &mut staging)?;
+    let paths = place(
+        &new_paths,
+        folder,
+        options,
+        destination,
+        &mut staging,
+        control,
+    )?;
     let sizes = paths
         .iter()
         .map(|path| path.metadata().map(|data| data.len()));
@@ -303,6 +334,12 @@ pub fn create(
         bytes,
         skipped,
     })
+}
+
+/// Returns the number of files and links, and the size of their data.
+pub(crate) fn measure(items: &[Source]) -> (usize, u64) {
+    let files = items.iter().filter(|item| item.kind != SourceKind::Folder);
+    (files.count(), items.iter().map(Source::size).sum())
 }
 
 fn check_password(options: &CreateOptions) -> Result<(), Error> {
@@ -336,8 +373,9 @@ fn place(
     options: &CreateOptions,
     destination: &Path,
     staging: &mut Staging,
+    control: &Control,
 ) -> Result<Vec<PathBuf>, Error> {
-    let mut moves = Moves::new(staging);
+    let mut moves = Moves::new(staging, control);
     if options.replaces {
         // An old part with a higher number would belong to the new archive.
         for path in outputs(destination) {
@@ -356,21 +394,30 @@ fn place(
         })?;
         paths.push(target);
     }
+    if moves.has_replaced() {
+        // The existing archive can be the only other copy, and the trash is not a must.
+        for path in &paths {
+            File::open(path)
+                .and_then(|file| sync(&file))
+                .map_err(Error::file(path))?;
+        }
+    }
+    moves.trash_replaced(options.trash.as_ref(), &options.may_delete)?;
     moves.finish();
     Ok(paths)
 }
 
 /// The shared state of the writers.
-struct Job<'a> {
-    sources: &'a [Source],
-    options: &'a CreateOptions,
-    control: &'a Control,
-    destination: &'a Path,
+pub(crate) struct Job<'a> {
+    pub sources: &'a [Source],
+    pub options: &'a CreateOptions,
+    pub control: &'a Control,
+    pub destination: &'a Path,
     /// The small files. `None` means that each reader opens its file.
-    ahead: Option<&'a ReadAhead<'a>>,
-    meter: RefCell<Meter>,
+    pub ahead: Option<&'a ReadAhead<'a>>,
+    pub meter: RefCell<Meter>,
     /// The reason why a [`SourceReader`] failed. The encoders return only a text.
-    failure: RefCell<Option<Error>>,
+    pub failure: RefCell<Option<Error>>,
 }
 
 impl<'a> Job<'a> {
@@ -402,8 +449,14 @@ impl<'a> Job<'a> {
         }
     }
 
+    /// Counts data that comes from another archive.
+    pub fn count(&self, bytes: u64) -> Result<(), Error> {
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+        self.meter.borrow_mut().advance(bytes)
+    }
+
     /// Returns the reason for the failure of an encoder.
-    fn fail(&self, error: io::Error) -> Error {
+    pub fn fail(&self, error: io::Error) -> Error {
         if self.control.is_canceled() {
             return Error::Canceled;
         }

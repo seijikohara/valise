@@ -4,6 +4,7 @@ mod band;
 mod check;
 mod details;
 mod drag;
+mod edit;
 mod encoding;
 mod list;
 #[cfg(test)]
@@ -13,16 +14,18 @@ mod title;
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, AsyncWindowContext, Context, Entity, ExternalPaths,
+    AnyElement, App, AppContext as _, AsyncWindowContext, Context, Div, Entity, ExternalPaths,
     FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
-    Pixels, Render, ScrollStrategy, SharedString, Size, Styled as _, Subscription,
+    Pixels, Render, ScrollStrategy, SharedString, Size, Stateful, Styled as _, Subscription,
     UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, StyledExt as _, h_flex,
         input::{InputEvent, InputState},
         v_flex,
     },
-    div, px, size,
+    div,
+    prelude::FluentBuilder as _,
+    px, size,
 };
 use valise_core::{Archive, Control, EntryId, Error, NameEncoding, OpenOptions};
 
@@ -36,12 +39,15 @@ use super::{
     selection::Selection,
 };
 use crate::{
-    actions::{Extract, ExtractTo, Find, Reload, ShowInFinder, TestArchive, ToggleMacMetadata},
+    actions::{
+        AddFiles, DiscardChanges, Extract, ExtractTo, Find, Reload, RemoveItems, RenameItem,
+        RevertItems, SaveChanges, ShowInFinder, TestArchive, ToggleMacMetadata,
+    },
     assets::IconName,
     desktop, format,
     model::{Band, ExtractJob, Listing, Row, Sort, Step, extraction::destination},
     settings::Settings,
-    theme::{BODY, TITLE},
+    theme::{BODY, TITLE, scaled},
     windows,
     work::Work,
 };
@@ -71,6 +77,7 @@ pub struct ArchiveView {
     job: Option<Entity<ExtractJob>>,
     check: Option<Check>,
     drops: drag::Drops,
+    edit: edit::Edit,
     _subscriptions: Vec<Subscription>,
     _job_subscriptions: Vec<Subscription>,
 }
@@ -125,7 +132,10 @@ impl ArchiveView {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let subscriptions = vec![
             windows::follow_appearance(window, cx),
-            cx.observe_global_in::<Settings>(window, |this, _, cx| this.update_rows(cx)),
+            cx.observe_global_in::<Settings>(window, |this, window, cx| {
+                this.update_rows(cx);
+                this.find_left_out(window, cx);
+            }),
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.update_rows(cx),
                 InputEvent::PressEnter { .. } => this.focus_results(window, cx),
@@ -163,6 +173,7 @@ impl ArchiveView {
             job: None,
             check: None,
             drops: drag::Drops::default(),
+            edit: edit::Edit::default(),
             _subscriptions: subscriptions,
             _job_subscriptions: Vec::new(),
         };
@@ -190,8 +201,16 @@ impl ArchiveView {
         self.listing().map(Listing::archive)
     }
 
-    /// Reads the archive again, and keeps the open folders and the selection.
+    /// Reads the archive again, and keeps the open folders and the selection. Unsaved
+    /// changes are a question, because they belong to the old list.
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.is_saving() {
+            return;
+        }
+        if self.edit.changes.is_some() {
+            self.ask_to_discard(Self::reload, window, cx);
+            return;
+        }
         let kept = self.listing().map(|listing| {
             let path = |id: &EntryId| listing.archive().entry_path(*id);
             Kept {
@@ -309,6 +328,7 @@ impl ArchiveView {
                     });
                 } else {
                     let form = cx.new(|cx| PasswordForm::new("Open", window, cx));
+                    form.update(cx, |form, cx| form.focus(window, cx));
                     let subscription =
                         cx.subscribe_in(&form, window, |this, _, Submit(password), window, cx| {
                             let next = this.start_reading(Some(password.clone()), None, window, cx);
@@ -415,7 +435,7 @@ impl ArchiveView {
     }
 
     fn is_busy(&self) -> bool {
-        self.selects_folder || self.job.is_some() || self.check.is_some()
+        self.selects_folder || self.job.is_some() || self.check.is_some() || self.edit.is_saving()
     }
 
     /// Extracts the selection, or everything. `asks` lets the user select a folder.
@@ -514,6 +534,18 @@ impl ArchiveView {
         }
     }
 
+    /// Returns the height that the list of the items keeps in a low window. The list of the
+    /// changes gets the rest.
+    fn lowest_height(&self) -> f32 {
+        let is_running = self.is_busy() || self.is_dropping();
+        match &self.edit.changes {
+            None => 0.,
+            // The progress of the operation also needs space.
+            Some(_) if is_running => list::height(2.),
+            Some(_) => list::height(3.),
+        }
+    }
+
     fn render_archive(
         &self,
         content: &Arc<Loaded>,
@@ -547,7 +579,7 @@ impl ArchiveView {
             .child(
                 h_flex()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(scaled(self.lowest_height()))
                     .w_full()
                     .items_stretch()
                     .child(self.render_list(content, window, cx))
@@ -556,6 +588,7 @@ impl ArchiveView {
             .children(job)
             .children(self.render_check(cx))
             .children(self.render_drops(cx))
+            .children(self.render_changes(cx))
             .into_any_element()
     }
 }
@@ -573,8 +606,42 @@ fn render_locked(form: &Entity<PasswordForm>, cx: &App) -> AnyElement {
                 .font_semibold()
                 .child("The names in this archive are encrypted"),
         )
-        .child(div().w(px(360.)).text_size(BODY).child(form.clone()))
+        .child(div().w(scaled(360.)).text_size(BODY).child(form.clone()))
         .into_any_element()
+}
+
+impl ArchiveView {
+    /// Adds the commands for the content of the archive that have an effect now.
+    fn add_change_commands(&self, frame: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let has_selection = !self.selected().is_empty();
+        frame
+            .on_action(cx.listener(|this, _: &AddFiles, window, cx| {
+                this.select_additions(window, cx);
+            }))
+            .when(self.renamed_item().is_some(), |this| {
+                this.on_action(cx.listener(|this, _: &RenameItem, window, cx| {
+                    this.ask_name(window, cx);
+                }))
+            })
+            .when(has_selection, |this| {
+                this.on_action(cx.listener(|this, _: &RemoveItems, window, cx| {
+                    this.remove_selection(window, cx);
+                }))
+            })
+            .when(self.edit.changes.is_some(), |this| {
+                this.when(has_selection, |this| {
+                    this.on_action(cx.listener(|this, _: &RevertItems, window, cx| {
+                        this.revert_selection(window, cx);
+                    }))
+                })
+                .on_action(cx.listener(|this, _: &SaveChanges, window, cx| {
+                    this.ask_to_save(window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &DiscardChanges, window, cx| {
+                    this.ask_to_discard(|_, _, _| {}, window, cx);
+                }))
+            })
+    }
 }
 
 impl Render for ArchiveView {
@@ -594,7 +661,7 @@ impl Render for ArchiveView {
             frame
         };
         let frame = if self.listing().is_some() {
-            frame
+            self.add_change_commands(frame, cx)
                 .on_action(cx.listener(Self::focus_search))
                 .on_action(cx.listener(|this, _: &Extract, window, cx| {
                     this.extract(false, window, cx);

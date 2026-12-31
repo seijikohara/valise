@@ -11,12 +11,15 @@ use gpui_kit::{
         notification::{Notification, NotificationType},
         v_flex,
     },
-    div, px,
+    div,
 };
 use valise_core::{ConflictPolicy, Extraction};
 
 use super::{
-    dialogs::{Question, Report, ask, fixed, ignore_held_keys, paragraph, report},
+    dialogs::{
+        Question, Report, ask, ask_to_delete, dialog_width, fixed, ignore_held_keys, paragraph,
+        report,
+    },
     password,
 };
 use crate::{
@@ -38,6 +41,17 @@ pub fn react(job: &Entity<ExtractJob>, step: &Step, window: &mut Window, cx: &mu
         Step::NeedsPassword { is_wrong } => ask_password(job, *is_wrong, window, cx),
         Step::HasConflicts { paths, has_folder } => {
             ask_policy(job, paths, *has_folder, window, cx);
+        }
+        Step::NeedsDeletion { items, reason } => {
+            let (accepted, canceled) = (job.clone(), job.clone());
+            ask_to_delete(
+                items,
+                reason,
+                window,
+                cx,
+                move |window, cx| accepted.update(cx, |job, cx| job.allow_deletion(window, cx)),
+                move |_, cx| canceled.update(cx, |job, cx| job.cancel(cx)),
+            );
         }
         Step::IsSuspicious { size, available } => {
             ask_size(job, *size, *available, window, cx);
@@ -109,7 +123,7 @@ fn ask_policy(
         let (kept, canceled) = (job.clone(), job.clone());
         dialog
             .title(title.clone())
-            .w(px(WIDTH))
+            .w(dialog_width(WIDTH, window))
             .overlay_closable(false)
             .entrance(DialogEntrance::FadeSlide)
             .child(
@@ -174,7 +188,7 @@ fn policy_text(folder: &str, count: usize, has_folder: bool) -> String {
     format!("The folder {folder} {choices} {effect}")
 }
 
-fn names(paths: &[PathBuf]) -> Vec<SharedString> {
+pub(super) fn names(paths: &[PathBuf]) -> Vec<SharedString> {
     let mut names: Vec<SharedString> = paths
         .iter()
         .take(VISIBLE_NAMES)
@@ -186,7 +200,7 @@ fn names(paths: &[PathBuf]) -> Vec<SharedString> {
     names
 }
 
-fn list(names: &[SharedString]) -> Div {
+pub(super) fn list(names: &[SharedString]) -> Div {
     v_flex().gap_0p5().children(
         names
             .iter()
@@ -234,8 +248,8 @@ pub fn report_refused(extraction: &Extraction, window: &mut Window, cx: &mut App
         Report {
             title: refused_title(extraction.refused.len()).into(),
             text: format!(
-                "{}. The other items could change files outside the folder, or macOS cannot \
-                 create them.",
+                "{}. The other items could change files outside the folder, macOS cannot create \
+                 them, or Valise cannot read them.",
                 files_title(extraction)
             )
             .into(),
@@ -310,7 +324,39 @@ fn exceptions(extraction: &Extraction) -> Option<String> {
             "{items} got a number, because the archive contains several items with the same name."
         ));
     }
+    let without_metadata = extraction.without_metadata.len();
+    if without_metadata > 0 {
+        texts.push(metadata_title(without_metadata) + ".");
+    }
+    let hidden = extraction.hidden_files.len();
+    if hidden > 0 {
+        texts.push(hidden_title(hidden) + ".");
+    }
+    let left_out = extraction.left_out_files.len();
+    if left_out > 0 {
+        texts.push(format!(
+            "The selection does not include {} with a name such as “._a.txt”. To select hidden \
+             files, show the Mac metadata in the list.",
+            format::count(left_out, "hidden file")
+        ));
+    }
     (!texts.is_empty()).then(|| texts.join(" "))
+}
+
+/// Returns the number of items without the metadata of the Mac.
+pub fn metadata_title(count: usize) -> String {
+    format!(
+        "{} did not get the Mac metadata from the archive",
+        format::count(count, "item")
+    )
+}
+
+/// Returns the number of new files that the list of the archive does not show.
+pub fn hidden_title(count: usize) -> String {
+    format!(
+        "The list of the archive hides {} with a name such as “._a.txt”",
+        format::count(count, "extracted file")
+    )
 }
 
 /// Returns the number of items that Valise did not extract.
@@ -335,6 +381,18 @@ mod tests {
         extraction.skipped = vec!["b".into(), "c".into()];
         let text = exceptions(&extraction).unwrap();
         assert!(text.starts_with("Skipped 2 existing items. 1 item got"));
+        extraction.without_metadata = vec!["b".into()];
+        let text = exceptions(&extraction).unwrap();
+        assert!(text.ends_with("1 item did not get the Mac metadata from the archive."));
+        extraction.hidden_files = vec!["._c".into()];
+        let text = exceptions(&extraction).unwrap();
+        assert!(
+            text.contains("hides 1 extracted file with a name"),
+            "{text}"
+        );
+        extraction.left_out_files = vec!["._d".into(), "._e".into()];
+        let text = exceptions(&extraction).unwrap();
+        assert!(text.contains("not include 2 hidden files"), "{text}");
     }
 
     #[test]

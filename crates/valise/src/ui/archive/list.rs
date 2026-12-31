@@ -22,17 +22,19 @@ use valise_core::{EntryId, EntryKind};
 use super::{ArchiveView, Loaded, drag::DraggedItems};
 use crate::{
     actions::{
-        Collapse, Expand, ExtendNext, ExtendPrevious, Extract, ExtractTo, LIST_CONTEXT,
-        SelectAllRows, SelectFirst, SelectLast, SelectNext, SelectNone, SelectPrevious,
+        AddFiles, Collapse, Expand, ExtendNext, ExtendPrevious, Extract, ExtractTo, LIST_CONTEXT,
+        RemoveItems, RenameItem, RevertItems, SelectAllRows, SelectFirst, SelectLast, SelectNext,
+        SelectNone, SelectPrevious,
     },
     assets::IconName,
     format,
     model::{Column, Content, Listing, Row},
-    theme::{BODY, CAPTION, content_color},
+    theme::{BODY, CAPTION, content_color, scaled, text_scale},
     ui::elements::{Placeholder, caption, equal_digits},
 };
 
 const ROW_HEIGHT: f32 = 28.;
+const HEAD_HEIGHT: f32 = 28.;
 /// The distance between the levels of the tree.
 const INDENT: f32 = 16.;
 /// The width of the triangle that opens a folder.
@@ -50,7 +52,7 @@ const BY_IMPORTANCE: [Column; 4] = [
     Column::Compressed,
 ];
 
-/// Returns the width of a column in pixels.
+/// Returns the width of a column for [`scaled`].
 fn width(column: Column) -> f32 {
     match column {
         Column::Name => NAME_WIDTH,
@@ -59,6 +61,11 @@ fn width(column: Column) -> f32 {
         Column::Modified => 96.,
         Column::Kind => 112.,
     }
+}
+
+/// Returns the height of a list with a number of visible rows for [`scaled`].
+pub(super) fn height(rows: f32) -> f32 {
+    HEAD_HEIGHT + rows * ROW_HEIGHT
 }
 
 /// Returns the columns that fit next to the name, in the order of the window.
@@ -126,7 +133,8 @@ impl ArchiveView {
             .iter()
             .any(|id| listing.compressed(*id).is_some());
         let available = f32::from(window.viewport_size().width) - Self::details_width(cx);
-        let columns = columns(available, has_compressed);
+        // Larger text needs wider columns.
+        let columns = columns(available / text_scale(cx), has_compressed);
         let count = self.list.rows.len();
         let content = content.clone();
         let rows = {
@@ -143,6 +151,7 @@ impl ArchiveView {
             .child(self.render_head(&columns, cx))
             .child(
                 Self::add_commands(div().id("items"), cx)
+                    .test_support()
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -280,7 +289,7 @@ impl ArchiveView {
         let theme = cx.theme();
         let head = h_flex()
             .flex_none()
-            .h_7()
+            .h(scaled(HEAD_HEIGHT))
             .px(px(PADDING))
             .border_b_1()
             .border_color(theme.border)
@@ -339,8 +348,11 @@ impl ArchiveView {
         let is_selected = self.list.selection.contains(&id);
         let is_open = self.list.open.contains(&id);
         let is_searching = self.is_searching(cx);
+        let changes = self.edit.changes.as_ref();
+        let is_removed = changes.is_some_and(|changes| changes.is_removed(id));
+        let new_name = changes.and_then(|changes| changes.new_name(id));
         let theme = cx.theme();
-        let text = if listing.is_metadata(id) || entry.refusal.is_some() {
+        let text = if listing.is_metadata(id) || entry.refusal.is_some() || is_removed {
             theme.muted_foreground
         } else {
             theme.foreground
@@ -381,8 +393,16 @@ impl ArchiveView {
                 .min_w_0()
                 .truncate()
         });
-        let visible_name = format::visible(&entry.name);
-        let label = format!("{visible_name}, {}", listing.kind(id));
+        let visible_name = format::visible(new_name.unwrap_or(&entry.name));
+        let change = if is_removed {
+            Some("removed".to_owned())
+        } else {
+            new_name.map(|_| format!("was {}", format::visible(&entry.name)))
+        };
+        let mut label = format!("{visible_name}, {}", listing.kind(id));
+        if let Some(change) = &change {
+            label = format!("{label}, {change}");
+        }
         let name = cell(Column::Name)
             .items_center()
             .pl(px(indent))
@@ -397,8 +417,10 @@ impl ArchiveView {
                 div()
                     .min_w_0()
                     .truncate()
+                    .when(is_removed, |this| this.line_through())
                     .child(SharedString::from(visible_name)),
             )
+            .children(change.map(|change| caption(change, cx).min_w_0().truncate()))
             .when(entry.is_encrypted, |this| {
                 this.child(
                     Icon::new(IconName::Lock)
@@ -408,6 +430,7 @@ impl ArchiveView {
             })
             .children(entry.refusal.map(|reason| refusal_mark(id, reason, cx)))
             .children(folder);
+        let is_changed = is_removed || new_name.is_some();
         let (dragging, leaving) = (cx.entity(), cx.entity());
         h_flex()
             .id(("item", id.index()))
@@ -415,7 +438,7 @@ impl ArchiveView {
             .role(Role::ListItem)
             .aria_label(label)
             .aria_selected(is_selected)
-            .h(px(ROW_HEIGHT))
+            .h(scaled(ROW_HEIGHT))
             .w_full()
             .px(px(PADDING))
             .text_size(BODY)
@@ -455,9 +478,25 @@ impl ArchiveView {
                 leaving.update(cx, |this, cx| this.drag_out(window, cx));
                 None
             })
-            .context_menu(|menu, _, _| {
-                menu.item(PopupMenuItem::new("Extract").action(Box::new(Extract)))
+            .context_menu(move |menu, _, _| {
+                let menu = menu
+                    .item(PopupMenuItem::new("Extract").action(Box::new(Extract)))
                     .item(PopupMenuItem::new("Extract to…").action(Box::new(ExtractTo)))
+                    .separator()
+                    .item(PopupMenuItem::new("Add files…").action(Box::new(AddFiles)));
+                if is_changed {
+                    let revert = PopupMenuItem::new("Take back the change");
+                    menu.item(revert.action(Box::new(RevertItems)))
+                } else {
+                    menu
+                }
+                .when(!is_removed, |menu| {
+                    menu.item(PopupMenuItem::new("Rename…").action(Box::new(RenameItem)))
+                        .item(
+                            PopupMenuItem::new("Remove from the archive")
+                                .action(Box::new(RemoveItems)),
+                        )
+                })
             })
             .into_any_element()
     }
@@ -469,7 +508,7 @@ fn cell(column: Column) -> Div {
     if column == Column::Name {
         cell.flex_1().min_w_0()
     } else {
-        cell.flex_none().w(px(width(column))).pl_3()
+        cell.flex_none().w(scaled(width(column))).pl_3()
     }
 }
 

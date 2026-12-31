@@ -30,8 +30,14 @@ const ATTRIBUTE_ARCHIVE: u32 = 0x20;
 
 /// Writes an archive, and returns the output.
 pub fn write<W: Write + Seek>(job: &Job<'_>, output: W) -> Result<W, Error> {
-    let to_error = |error| to_error(job, error);
-    let mut writer = ArchiveWriter::new(output).map_err(to_error)?;
+    let mut writer = start(job, output)?;
+    add(job, &mut writer)?;
+    writer.finish().map_err(|error| job.fail(error))
+}
+
+/// Starts an archive with the encryption and the compression of the options.
+pub fn start<W: Write + Seek>(job: &Job<'_>, output: W) -> Result<ArchiveWriter<W>, Error> {
+    let mut writer = ArchiveWriter::new(output).map_err(|error| to_error(job, error))?;
     let password = job.options.password();
     let mut methods = Vec::new();
     if let Some(password) = password {
@@ -40,7 +46,12 @@ pub fn write<W: Write + Seek>(job: &Job<'_>, output: W) -> Result<W, Error> {
     methods.push(compression(job).into());
     writer.set_content_methods(methods);
     writer.set_encrypt_header(password.is_some() && job.options.encrypts_names);
+    Ok(writer)
+}
 
+/// Adds all items to an archive.
+pub fn add<W: Write + Seek>(job: &Job<'_>, writer: &mut ArchiveWriter<W>) -> Result<(), Error> {
+    let to_error = |error| to_error(job, error);
     let mut rest = job.sources;
     while !rest.is_empty() {
         let (block, others) = rest.split_at(block_length(rest));
@@ -68,7 +79,7 @@ pub fn write<W: Write + Seek>(job: &Job<'_>, output: W) -> Result<W, Error> {
             .push_archive_entries(entries, readers)
             .map_err(to_error)?;
     }
-    writer.finish().map_err(|error| job.fail(error))
+    Ok(())
 }
 
 fn compression(job: &Job<'_>) -> Lzma2Options {
@@ -116,7 +127,7 @@ fn entry(source: &Source) -> ArchiveEntry {
     }
 }
 
-fn to_error(job: &Job<'_>, error: sevenz_rust2::Error) -> Error {
+pub fn to_error(job: &Job<'_>, error: sevenz_rust2::Error) -> Error {
     job.fail(match error {
         sevenz_rust2::Error::Io(error, _) => error,
         error => io::Error::other(error.to_string()),

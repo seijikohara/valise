@@ -13,6 +13,8 @@ use gpui_kit::{
 
 use crate::model::Content;
 
+/// The number of pixels in a [`Rems`] at the original text size.
+const BASE_SIZE: f32 = 16.;
 /// The text size of titles.
 pub const TITLE: Rems = rems(1.0625);
 /// The text size of lists and controls.
@@ -22,6 +24,16 @@ pub const CAPTION: Rems = rems(0.71875);
 
 /// The height of the title bar. Its controls need more space than a title.
 pub const TITLE_BAR_HEIGHT: Pixels = px(48.);
+
+/// Returns a size that grows with the text. `pixels` applies to the original text size.
+pub fn scaled(pixels: f32) -> Rems {
+    rems(pixels / BASE_SIZE)
+}
+
+/// Returns the text size compared with the original one.
+pub fn text_scale(cx: &App) -> f32 {
+    f32::from(cx.theme().font_size) / BASE_SIZE
+}
 
 const THEMES: &str = include_str!("../assets/theme.json");
 

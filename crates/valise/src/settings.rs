@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Global, Pixels, component::Theme, px};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use valise_core::{CreateFormat, Level};
@@ -18,6 +18,9 @@ const KEY: &str = "settings";
 /// The number of archives that the app remembers. The list of commands shows all of
 /// them, and the first window shows the latest ones.
 const RECENT_LIMIT: usize = 20;
+/// The text sizes in pixels, from the smallest to the largest.
+const TEXT_SIZES: [u8; 9] = [12, 13, 14, 15, 16, 17, 18, 20, 22];
+const DEFAULT_TEXT_SIZE: u8 = 16;
 
 /// The values that a user can change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,6 +50,8 @@ pub struct Values {
     pub shows_mac_metadata: bool,
     /// Whether the window hides the details of the selected item.
     pub hides_details: bool,
+    /// The size of the text in pixels.
+    pub text_size: u8,
     /// The width and the height of the last window with an archive.
     pub window_size: Option<(f32, f32)>,
     /// The latest archives. The first one was open most recently.
@@ -121,6 +126,7 @@ impl Default for Values {
             omits_developer_files: false,
             shows_mac_metadata: false,
             hides_details: false,
+            text_size: DEFAULT_TEXT_SIZE,
             window_size: None,
             recent: Vec::new(),
             previous_apps: BTreeMap::new(),
@@ -159,6 +165,31 @@ impl Values {
     /// Removes an archive from the list.
     pub fn forget(&mut self, archive: &Path) {
         self.recent.retain(|known| known != archive);
+    }
+
+    /// Selects the next larger or smaller text.
+    pub fn change_text_size(&mut self, is_larger: bool) {
+        let larger = TEXT_SIZES.iter().find(|size| **size > self.text_size);
+        let smaller = TEXT_SIZES.iter().rfind(|size| **size < self.text_size);
+        if let Some(size) = if is_larger { larger } else { smaller } {
+            self.text_size = *size;
+        }
+    }
+
+    /// Selects the text size of a new installation.
+    pub fn reset_text_size(&mut self) {
+        self.text_size = DEFAULT_TEXT_SIZE;
+    }
+
+    /// Returns the text size in percent of the original one.
+    pub fn text_percent(&self) -> u16 {
+        u16::from(self.text_size) * 100 / u16::from(DEFAULT_TEXT_SIZE)
+    }
+
+    fn text_size(&self) -> Pixels {
+        // A damaged file must not make the windows unusable.
+        let limits = (TEXT_SIZES[0], TEXT_SIZES[TEXT_SIZES.len() - 1]);
+        px(f32::from(self.text_size.clamp(limits.0, limits.1)))
     }
 }
 
@@ -199,6 +230,15 @@ impl Settings {
         }
         // The assignment informs the observers of the global.
         cx.set_global(Self { values, is_saved });
+        Self::apply_text_size(cx);
+    }
+
+    /// Gives the text the size in the settings. Call the function after a new theme.
+    pub fn apply_text_size(cx: &mut App) {
+        let size = Self::get(cx).text_size();
+        if Theme::global(cx).font_size != size {
+            Theme::update(cx, |theme| theme.font_size = size);
+        }
     }
 }
 
@@ -219,6 +259,23 @@ mod tests {
             values.remember(Path::new(&number.to_string()));
         }
         assert_eq!(values.recent.len(), RECENT_LIMIT);
+    }
+
+    #[test]
+    fn the_text_size_has_limits() {
+        let mut values = Values::default();
+        for _ in TEXT_SIZES {
+            values.change_text_size(true);
+        }
+        assert_eq!(values.text_size, 22);
+        for _ in TEXT_SIZES {
+            values.change_text_size(false);
+        }
+        assert_eq!(values.text_size, 12);
+        values.reset_text_size();
+        assert_eq!(values.text_percent(), 100);
+        values.text_size = 200;
+        assert_eq!(values.text_size(), px(22.));
     }
 
     #[test]

@@ -5,6 +5,8 @@ use gpui_kit::{
     component::input,
 };
 
+use crate::settings::{Settings, Values};
+
 /// The key context of all windows.
 pub const WINDOW_CONTEXT: &str = "Valise";
 /// The key context of the list of an archive.
@@ -40,6 +42,18 @@ actions!(
         ExtractTo,
         /// Reads all items, and reports the damaged ones.
         TestArchive,
+        /// Selects files to add to the archive.
+        AddFiles,
+        /// Asks for a new name of the selected item.
+        RenameItem,
+        /// Removes the selected items from the archive.
+        RemoveItems,
+        /// Takes back the unsaved changes of the selected items.
+        RevertItems,
+        /// Writes the archive with all changes.
+        SaveChanges,
+        /// Forgets all unsaved changes.
+        DiscardChanges,
         /// Shows the archive in the Finder.
         ShowInFinder,
         /// Reads the archive again.
@@ -56,6 +70,12 @@ actions!(
         ToggleDetails,
         /// Shows or hides the files that macOS made for its own use.
         ToggleMacMetadata,
+        /// Makes the text larger.
+        LargerText,
+        /// Makes the text smaller.
+        SmallerText,
+        /// Gives the text its original size.
+        ResetTextSize,
         /// Selects the encoding of the names.
         SelectEncoding,
         /// Shows all commands.
@@ -90,18 +110,33 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &OpenWebsite, cx| cx.open_url(WEBSITE));
+    cx.on_action(|_: &LargerText, cx| {
+        Settings::update(cx, |values| values.change_text_size(true));
+    });
+    cx.on_action(|_: &SmallerText, cx| {
+        Settings::update(cx, |values| values.change_text_size(false));
+    });
+    cx.on_action(|_: &ResetTextSize, cx| Settings::update(cx, Values::reset_text_size));
 
     let window = Some(WINDOW_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
+        // The text size also changes in front of a window, such as in the settings.
+        KeyBinding::new("cmd-=", LargerText, None),
+        // The key that types a plus sign needs Shift on most keyboards.
+        KeyBinding::new("cmd-+", LargerText, None),
+        KeyBinding::new("cmd--", SmallerText, None),
+        KeyBinding::new("cmd-0", ResetTextSize, None),
         KeyBinding::new("cmd-,", ShowSettings, window),
         KeyBinding::new("cmd-o", OpenArchive, window),
         KeyBinding::new("cmd-n", CompressFiles, window),
         KeyBinding::new("cmd-e", Extract, window),
         KeyBinding::new("shift-cmd-e", ExtractTo, window),
         KeyBinding::new("cmd-t", TestArchive, window),
+        KeyBinding::new("shift-cmd-a", AddFiles, window),
+        KeyBinding::new("cmd-s", SaveChanges, window),
         KeyBinding::new("alt-cmd-r", ShowInFinder, window),
         KeyBinding::new("cmd-r", Reload, window),
         KeyBinding::new("cmd-w", CloseWindow, window),
@@ -127,6 +162,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-a", SelectAllRows, list),
         KeyBinding::new("escape", SelectNone, list),
         KeyBinding::new("enter", Extract, list),
+        KeyBinding::new("f2", RenameItem, list),
+        KeyBinding::new("cmd-backspace", RemoveItems, list),
+        KeyBinding::new("alt-cmd-backspace", RevertItems, list),
     ]);
     cx.set_menus(menus());
 }
@@ -189,6 +227,10 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Show or Hide Mac Metadata", ToggleMacMetadata),
                 MenuItem::action("Encoding of the Names…", SelectEncoding),
                 MenuItem::separator(),
+                MenuItem::action("Larger Text", LargerText),
+                MenuItem::action("Smaller Text", SmallerText),
+                MenuItem::action("Original Text Size", ResetTextSize),
+                MenuItem::separator(),
                 MenuItem::action("Reload", Reload),
                 MenuItem::action("All Commands…", ShowCommands),
             ],
@@ -198,6 +240,14 @@ fn menus() -> Vec<Menu> {
             vec![
                 MenuItem::action("Extract", Extract),
                 MenuItem::action("Extract to…", ExtractTo),
+                MenuItem::separator(),
+                MenuItem::action("Add Files…", AddFiles),
+                MenuItem::action("Rename…", RenameItem),
+                MenuItem::action("Remove from Archive", RemoveItems),
+                MenuItem::action("Take Back Changes of Selection", RevertItems),
+                MenuItem::separator(),
+                MenuItem::action("Save Changes", SaveChanges),
+                MenuItem::action("Discard Changes…", DiscardChanges),
                 MenuItem::separator(),
                 MenuItem::action("Test Archive", TestArchive),
             ],

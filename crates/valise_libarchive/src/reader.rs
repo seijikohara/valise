@@ -59,6 +59,10 @@ const RAW_FORMATS: [Support; 2] = [
     ffi::archive_read_support_format_raw,
 ];
 
+/// The formats in which libarchive hides the items with the metadata of the Mac, such as
+/// "._a".
+const FORMATS_WITH_METADATA: [&CStr; 2] = [c"tar", c"zip"];
+
 /// A stream that can change its position.
 pub trait Seekable: Read + Seek {}
 
@@ -162,6 +166,22 @@ impl<'a> Reader<'a> {
             // SAFETY: The archive is new, and the reader frees it later.
             reader.check(unsafe { support(archive) })?;
         }
+        for format in FORMATS_WITH_METADATA {
+            // The reader without other formats does not know them.
+            if formats.len() < FORMATS.len() {
+                break;
+            }
+            // SAFETY: The archive is new, and the texts end with a zero byte. The value null
+            // turns the option off.
+            reader.check(unsafe {
+                ffi::archive_read_set_format_option(
+                    archive,
+                    format.as_ptr(),
+                    c"mac-ext".as_ptr(),
+                    ptr::null(),
+                )
+            })?;
+        }
         if let Some(password) = password.and_then(|password| CString::new(password).ok())
             && !password.is_empty()
         {
@@ -199,6 +219,15 @@ impl<'a> Reader<'a> {
             self.check(code)?;
             Ok(Some(self.header()))
         })
+    }
+
+    /// Returns the position of the current header in the decompressed archive. The additional
+    /// headers of a tar archive belong to the header after them. After the last entry, the
+    /// function returns the position of the end marker.
+    pub fn header_position(&self) -> u64 {
+        // SAFETY: The archive is open.
+        let position = unsafe { ffi::archive_read_header_position(self.archive) };
+        u64::try_from(position).unwrap_or_default()
     }
 
     fn header(&self) -> Header {

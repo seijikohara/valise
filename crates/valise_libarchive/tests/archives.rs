@@ -16,6 +16,8 @@ fn run(folder: &Path, program: &str, arguments: &[&str]) -> String {
     let output = Command::new(program)
         .args(arguments)
         .current_dir(folder)
+        // Without this variable, bsdtar adds files with the extended attributes.
+        .env("COPYFILE_DISABLE", "1")
         .env("LC_ALL", "en_US.UTF-8")
         .output()
         .expect("the program exists");
@@ -112,6 +114,19 @@ fn keeps_the_bytes_of_a_name_without_unicode() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].0.name, name);
     assert_eq!(entries[0].0.mode, 0o644);
+}
+
+#[test]
+fn the_metadata_of_the_mac_is_an_entry() {
+    let mut archive = tar_with_name(b"d/._a");
+    archive.truncate(512);
+    archive.extend(tar_with_name(b"d/a"));
+    let reader = Reader::from_stream(archive.as_slice(), None).expect("a tar archive");
+    let names: Vec<Vec<u8>> = entries(reader)
+        .into_iter()
+        .map(|(header, _)| header.name)
+        .collect();
+    assert_eq!(names, [&b"d/._a"[..], b"d/a"]);
 }
 
 #[test]
@@ -288,4 +303,27 @@ fn decompresses_and_checks_the_end() {
         compressed[checksum] ^= 0xff;
         assert!(decompress(&compressed).is_err());
     }
+}
+
+#[test]
+fn a_header_starts_before_its_additional_headers() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    fs::write(folder.path().join("a"), "first").expect("a new file");
+    let long = "b".repeat(150);
+    fs::write(folder.path().join(&long), "second").expect("a new file");
+    run(
+        folder.path(),
+        "bsdtar",
+        &["--format", "gnutar", "-cf", "archive", "a", &long],
+    );
+    let file = fs::File::open(folder.path().join("archive")).expect("an archive");
+    let mut reader = Reader::from_file(file, None).expect("a known format");
+    let mut positions = Vec::new();
+    while reader.next_header().expect("a valid header").is_some() {
+        positions.push(reader.header_position());
+    }
+    // Each header and each part of the data needs a multiple of 512 bytes. The long name has
+    // its own header and data.
+    assert_eq!(positions, [0, 1024]);
+    assert_eq!(reader.header_position(), 1024 + 4 * 512);
 }

@@ -6,13 +6,14 @@
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    fmt::Display,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex},
 };
 
 use gpui_kit::{App, Global, Window};
-use valise_core::Trash;
+use valise_core::{AccessLists, MacMetadata, Trash, TrashError};
 use valise_macos::PromisedFile;
 
 /// The function that gets the result of an operation. The call can come from another
@@ -27,6 +28,20 @@ pub type OnDrop = Box<dyn Fn(usize, PathBuf, OnEnd) + Send + Sync>;
 /// The folder for the data of the app in the home folder.
 const DATA_FOLDER: &str = "Library/Application Support/Valise";
 
+/// The functions for the metadata of the Mac. They change only the files of an archive or of
+/// an extraction, so the tests use them too.
+pub const MAC_METADATA: MacMetadata = MacMetadata {
+    pack: valise_macos::pack_metadata,
+    unpack_attributes: valise_macos::unpack_attributes,
+    unpack_access_list: valise_macos::unpack_access_list,
+};
+
+/// The function that keeps the access control list of a changed archive. It changes only the
+/// new file, so the tests use it too.
+pub const ACCESS_LISTS: AccessLists = AccessLists {
+    copy: valise_macos::copy_access_list,
+};
+
 /// The functions of macOS outside the windows of the app.
 pub trait Desktop {
     /// Selects files in the Finder.
@@ -39,7 +54,7 @@ pub trait Desktop {
     /// Returns an explanation for the user.
     fn move_to_trash(&self, file: &Path) -> Result<(), String>;
 
-    /// Returns the trash for an extraction, which runs in another thread.
+    /// Returns the trash for an operation, which runs in another thread.
     fn trash(&self) -> Trash;
 
     /// Returns the folder for the records of the running operations. The next start of
@@ -92,11 +107,16 @@ impl Desktop for Mac {
     }
 
     fn move_to_trash(&self, file: &Path) -> Result<(), String> {
-        valise_macos::move_to_trash(file)
+        valise_macos::move_to_trash(file).map_err(|failure| failure.reason)
     }
 
     fn trash(&self) -> Trash {
-        Trash::new(valise_macos::move_to_trash)
+        Trash::new(|item| {
+            valise_macos::move_to_trash(item).map_err(|failure| match failure.has_no_trash {
+                true => TrashError::Missing(failure.reason),
+                false => TrashError::Failed(failure.reason),
+            })
+        })
     }
 
     fn recovery_folder(&self) -> Option<PathBuf> {
@@ -134,6 +154,9 @@ impl Desktop for Mac {
     }
 }
 
+/// A function that runs while an operation replaces an item.
+type OnReplace = Box<dyn Fn() + Send>;
+
 /// A desktop that only remembers the calls.
 #[derive(Default)]
 pub struct Pretend {
@@ -141,8 +164,12 @@ pub struct Pretend {
     pub trash: RefCell<Vec<PathBuf>>,
     /// Why no file can move to the trash.
     pub trash_error: RefCell<Option<String>>,
-    /// The names of the items that an extraction replaced.
+    /// The names of the items that an operation replaced.
     pub replaced: Arc<Mutex<Vec<PathBuf>>>,
+    /// Why the volume of the replaced items has no trash.
+    pub replace_error: Arc<Mutex<Option<String>>>,
+    /// What another program does while an operation replaces an item.
+    pub on_replace: Arc<Mutex<Option<OnReplace>>>,
     pub recovery_folder: Option<PathBuf>,
     /// The apps for each extension. The first one is the default app.
     pub apps: RefCell<BTreeMap<String, Vec<PathBuf>>>,
@@ -165,10 +192,20 @@ impl Desktop for Pretend {
 
     fn trash(&self) -> Trash {
         let replaced = Arc::clone(&self.replaced);
+        let replace_error = Arc::clone(&self.replace_error);
+        let on_replace = Arc::clone(&self.on_replace);
         Trash::new(move |item| {
+            let failed = |error: &dyn Display| TrashError::Failed(error.to_string());
+            let reason = replace_error.lock().map_err(|error| failed(&error))?;
+            if let Some(reason) = &*reason {
+                return Err(TrashError::Missing(reason.clone()));
+            }
             let name = item.file_name().unwrap_or_default();
-            let mut replaced = replaced.lock().map_err(|error| error.to_string())?;
+            let mut replaced = replaced.lock().map_err(|error| failed(&error))?;
             replaced.push(name.into());
+            if let Some(on_replace) = &*on_replace.lock().map_err(|error| failed(&error))? {
+                on_replace();
+            }
             Ok(())
         })
     }

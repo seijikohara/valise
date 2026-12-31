@@ -9,28 +9,34 @@ use std::{
 
 use tempfile::TempDir;
 use valise_core::{
-    Archive, ConflictPolicy, Control, Error, ExtractOptions, Selection, available_space, recover,
+    Archive, ConflictPolicy, Control, Error, ExtractOptions, Refusal, RefusedItem, Selection,
+    available_space, recover,
 };
 
 use crate::common::{
-    MODIFIED, directory, extract, file, folder, hard_link, noise, open, run, tar, trash, tree,
-    write,
+    CpioRecord, MODIFIED, TarRecord, directory, extract, file, folder, hard_link, link, newc,
+    no_trash, noise, not_replaced, open, run, tar, trash, tree, write,
 };
 use crate::recovery::end_extraction_early;
 
 const QUARANTINE: &str = "0083;65000000;Browser;12345678-1234-1234-1234-123456789012";
 
-/// A disk image with the file system exFAT, such as on an USB flash drive.
+/// A disk image with another file system, such as on an USB flash drive.
 struct Volume {
     folder: TempDir,
 }
 
 impl Volume {
-    /// Creates and attaches an image with 40 MB.
+    /// Creates and attaches an image with the file system exFAT.
     fn new() -> Self {
+        Self::with("ExFAT")
+    }
+
+    /// Creates and attaches an image with 40 MB.
+    fn with(file_system: &str) -> Self {
         let folder = folder();
         fs::create_dir(folder.path().join("volume")).unwrap();
-        let options = ["create", "-quiet", "-size", "40m", "-fs", "ExFAT"];
+        let options = ["create", "-quiet", "-size", "40m", "-fs", file_system];
         let options = [&options[..], &["-volname", "Valise test", "image.dmg"]].concat();
         run(folder.path(), "hdiutil", &options);
         let options = ["attach", "-quiet", "-nobrowse", "-mountpoint", "volume"];
@@ -118,6 +124,35 @@ fn exfat_keeps_the_quarantine_attribute_of_all_items() {
 }
 
 #[test]
+fn exfat_deletes_an_unchanged_folder_after_one_permission() {
+    let volume = Volume::new();
+    let out = volume.path();
+    let folder = folder();
+    let path = folder.path().join("a.tar");
+    write(&path, tar(&[directory("d/"), file("d/new", b"new")]));
+    let archive = open(&path);
+    for name in ["memo.txt", "empty"] {
+        quarantined_file(&out, &format!("d/sub/{name}"), b"");
+    }
+    write(&out.join("d/sub/memo.txt"), "memo");
+    let replace = |may_delete| {
+        let options = ExtractOptions {
+            conflict: ConflictPolicy::Replace,
+            trash: Some(no_trash()),
+            may_delete,
+            ..ExtractOptions::default()
+        };
+        archive.extract(&Selection::All, &out, &options, &Control::default())
+    };
+    let known = not_replaced(replace(Vec::new()).unwrap_err());
+    write(&out.join("d/sub/added.txt"), "added");
+    let items = not_replaced(replace(known.clone()).unwrap_err());
+    assert_ne!(items, known);
+    replace(items).unwrap();
+    assert_eq!(visible(&out), ["d/", "d/new=new"]);
+}
+
+#[test]
 fn exfat_gets_the_replaced_items_back_after_an_early_end() {
     let volume = Volume::new();
     let (out, top) = (volume.path(), volume.folder.path().join("volume"));
@@ -173,4 +208,199 @@ fn a_small_volume_shows_its_real_space() {
     );
     assert!(free > 30_000_000);
     assert!(tree(&volume.path()).is_empty());
+}
+
+/// The content of an ordinary file.
+const NOTES: &[u8] = b"notes";
+/// The start of a file with metadata of the Mac.
+const APPLE_DOUBLE: &[u8] = b"\x00\x05\x16\x07 metadata";
+
+/// The file systems that keep the attributes of the file "x" in the file "._x".
+const WITH_COMPANIONS: [&str; 2] = ["ExFAT", "MS-DOS"];
+
+/// Returns the archive "a.tar" with or without the quarantine attribute.
+fn archive_of(folder: &Path, is_quarantined: bool, records: &[TarRecord<'_>]) -> Archive {
+    if is_quarantined {
+        quarantined(folder, "a.tar", &tar(records))
+    } else {
+        let path = folder.join("a.tar");
+        write(&path, tar(records));
+        open(&path)
+    }
+}
+
+fn refused(paths: &[&str]) -> Vec<RefusedItem> {
+    let items = paths.iter().map(|path| RefusedItem {
+        path: (*path).to_owned(),
+        reason: Refusal::ReservedName,
+    });
+    items.collect()
+}
+
+fn check_no_quarantine(folder: &Path, path: &str) {
+    let names = run(folder, "xattr", &[path]);
+    assert!(!names.contains("com.apple.quarantine"), "{path}: {names}");
+}
+
+#[test]
+fn an_ordinary_file_never_takes_the_place_of_the_attributes() {
+    for system in WITH_COMPANIONS {
+        let volume = Volume::with(system);
+        for is_quarantined in [true, false] {
+            for (index, content) in [NOTES, b""].into_iter().enumerate() {
+                let (x, notes) = (file("d/x", b"text"), file("d/._x", content));
+                for (order, records) in [[x, notes], [notes, x]].iter().enumerate() {
+                    let case = format!("{system} {is_quarantined} {index} {order}");
+                    let folder = folder();
+                    let archive = archive_of(folder.path(), is_quarantined, records);
+                    let out = volume.path().join(&case);
+                    let result = extract(&archive, &out).unwrap();
+                    assert_eq!(result.refused, refused(&["d/._x"]), "{case}");
+                    assert_eq!((result.files, result.bytes), (1, 4), "{case}");
+                    assert_eq!(visible(&out), ["d/", "d/x=text"], "{case}");
+                    assert!(!out.join("d/._x 2").exists(), "{case}");
+                    if is_quarantined {
+                        check_quarantine(&out, "d/x");
+                    } else {
+                        check_no_quarantine(&out, "d/x");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn exfat_gets_an_ordinary_file_without_a_neighbor() {
+    let volume = Volume::new();
+    let folder = folder();
+    let records = [file("d/._y", NOTES), file("d/z", b"text")];
+    // Nothing else needs the name.
+    let archive = archive_of(folder.path(), false, &records);
+    let out = volume.path().join("plain");
+    let result = extract(&archive, &out).unwrap();
+    assert!(result.refused.is_empty(), "{:?}", result.refused);
+    assert_eq!((result.files, result.bytes), (2, 9));
+    assert_eq!(fs::read(out.join("d/._y")).unwrap(), NOTES);
+    let modified = fs::metadata(out.join("d/._y")).unwrap().mtime();
+    assert_eq!(modified, i64::from(MODIFIED));
+    // The file cannot get the quarantine attribute.
+    let archive = archive_of(folder.path(), true, &records);
+    let out = volume.path().join("quarantined");
+    let result = extract(&archive, &out).unwrap();
+    assert_eq!(result.refused, refused(&["d/._y"]));
+    assert_eq!(visible(&out), ["d/", "d/z=text"]);
+    assert!(!out.join("d/._y").exists());
+    check_quarantine(&out, "d/z");
+}
+
+#[test]
+fn exfat_refuses_an_ordinary_file_that_the_list_hides() {
+    let volume = Volume::new();
+    let folder = folder();
+    let record = |name, inode, data| CpioRecord {
+        name,
+        inode,
+        links: 1,
+        data,
+    };
+    let records = [
+        record("._x", 1, NOTES),
+        record("x", 2, b"text"),
+        record("__MACOSX/._y", 3, NOTES),
+    ];
+    quarantined_file(folder.path(), "a.cpio", &newc(&records));
+    write(&folder.path().join("b.cpio"), newc(&records));
+
+    let out = volume.path().join("quarantined");
+    let result = extract(&open(&folder.path().join("a.cpio")), &out).unwrap();
+    assert_eq!(result.refused, refused(&["._x", "__MACOSX/._y"]));
+    assert!(result.hidden_files.is_empty());
+    assert_eq!(visible(&out), ["x=text"]);
+    check_quarantine(&out, "x");
+
+    let out = volume.path().join("plain");
+    let result = extract(&open(&folder.path().join("b.cpio")), &out).unwrap();
+    assert_eq!(result.refused, refused(&["._x"]));
+    assert_eq!(result.hidden_files, [out.join("__MACOSX/._y")]);
+    assert_eq!(fs::read(out.join("__MACOSX/._y")).unwrap(), NOTES);
+}
+
+#[test]
+fn exfat_keeps_the_attributes_of_an_existing_file() {
+    let volume = Volume::new();
+    let folder = folder();
+    let records = [file("._x", NOTES), file("z", b"text")];
+    let archive = archive_of(folder.path(), false, &records);
+    let selection = Selection::Items(archive.roots().to_vec());
+    for conflict in [ConflictPolicy::KeepBoth, ConflictPolicy::Replace] {
+        let out = volume.path().join(format!("{conflict:?}"));
+        write(&out.join("x"), "old");
+        quarantined_file(&out, "x", b"old");
+        let options = ExtractOptions {
+            conflict,
+            trash: Some(trash(&volume.folder.path().join("volume")).0),
+            ..ExtractOptions::default()
+        };
+        let result = archive
+            .extract(&selection, &out, &options, &Control::default())
+            .unwrap();
+        assert_eq!(result.refused, refused(&["._x"]), "{conflict:?}");
+        assert_eq!(visible(&out), ["x=old", "z=text"], "{conflict:?}");
+        check_quarantine(&out, "x");
+    }
+}
+
+#[test]
+fn exfat_gets_the_other_names_of_a_refused_file() {
+    let volume = Volume::new();
+    let folder = folder();
+    let records = [
+        file("d/._x", NOTES),
+        hard_link("d/copy", "d/._x"),
+        file("d/x", b"text"),
+        link("d/link", "x"),
+        file("d/._link", NOTES),
+    ];
+    let archive = archive_of(folder.path(), false, &records);
+    let out = volume.path();
+    let result = extract(&archive, &out).unwrap();
+    assert_eq!(result.refused, refused(&["d/._x", "d/._link"]));
+    assert_eq!((result.files, result.bytes), (2, 9));
+    let expected = ["d/", "d/copy=notes", "d/link->x", "d/x=text"];
+    assert_eq!(visible(&out), expected);
+}
+
+#[test]
+fn exfat_refuses_visible_metadata_only_with_the_quarantine_attribute() {
+    let volume = Volume::new();
+    let records = [file("d/._x", APPLE_DOUBLE), file("d/x", b"text")];
+    let options = ExtractOptions {
+        includes_mac_metadata: true,
+        ..ExtractOptions::default()
+    };
+    for (is_quarantined, expected) in [(true, &["d/._x"][..]), (false, &[])] {
+        let folder = folder();
+        let archive = archive_of(folder.path(), is_quarantined, &records);
+        let out = volume.path().join(is_quarantined.to_string());
+        let result = archive
+            .extract(&Selection::All, &out, &options, &Control::default())
+            .unwrap();
+        assert_eq!(result.refused, refused(expected));
+        assert_eq!(visible(&out), ["d/", "d/x=text"]);
+    }
+}
+
+#[test]
+fn hfs_keeps_an_ordinary_file_next_to_the_attributes() {
+    let volume = Volume::with("HFS+");
+    let folder = folder();
+    let records = [file("d/._x", NOTES), file("d/x", b"text")];
+    let archive = archive_of(folder.path(), true, &records);
+    let out = volume.path();
+    let result = extract(&archive, &out).unwrap();
+    assert!(result.refused.is_empty(), "{:?}", result.refused);
+    assert_eq!(tree(&out), ["d/", "d/._x=notes", "d/x=text"]);
+    check_quarantine(&out, "d/x");
+    check_quarantine(&out, "d/._x");
 }

@@ -133,6 +133,18 @@ pub fn trip(home: &Path) -> Result<PathBuf> {
     Ok(archive)
 }
 
+/// Creates an archive with two items that have the same path.
+pub fn hidden_item(home: &Path) -> Result<PathBuf> {
+    let archive = home.join("Downloads/Plans.zip");
+    let files = [
+        (b"Plan.txt".to_vec(), b"Monday".to_vec()),
+        (b"Plan.txt".to_vec(), b"Tuesday".to_vec()),
+        (b"Map.pdf".to_vec(), noise(42_000, &mut 3)),
+    ];
+    write(&archive, &zip(&files)?, 2)?;
+    Ok(archive)
+}
+
 /// Creates an archive with a password.
 pub fn encrypted(home: &Path) -> Result<PathBuf> {
     let archive = home.join("Downloads/Tickets.zip");
@@ -154,6 +166,11 @@ pub fn encrypted(home: &Path) -> Result<PathBuf> {
 /// Returns an archive with encrypted names.
 pub fn locked() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../valise_core/tests/fixtures/encrypted-names.7z")
+}
+
+/// Returns an archive that Valise cannot change.
+pub fn read_only() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../valise_core/tests/fixtures/rar4.rar")
 }
 
 /// Creates an archive with wrong data in two files.
@@ -211,6 +228,25 @@ pub fn japanese(home: &Path) -> Result<PathBuf> {
     let files: Vec<_> = files
         .into_iter()
         .map(|(name, data)| (SHIFT_JIS.encode(name).0.into_owned(), data))
+        .collect();
+    write(&archive, &zip(&files)?, 1)?;
+    Ok(archive)
+}
+
+/// Creates an archive whose names are longer than the columns of the window.
+pub fn long_names(home: &Path) -> Result<PathBuf> {
+    let name = "All photos of the long walk from Fushimi Inari to the bamboo grove";
+    let archive = home.join(format!("Downloads/{name}.zip"));
+    let files = [
+        (format!("{name}/{name}, first day.jpg"), photo(0.33)?),
+        (format!("{name}/{name}, plan.pdf"), noise(96_000, &mut 5)),
+        (format!("{name}/{name}.gpx"), noise(48_000, &mut 6)),
+        (format!("{name}/{name}.apk"), noise(52_000, &mut 7)),
+        (format!("{name}/{name}.bin"), noise(41_000, &mut 8)),
+    ];
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|(name, data)| (name.into_bytes(), data))
         .collect();
     write(&archive, &zip(&files)?, 1)?;
     Ok(archive)

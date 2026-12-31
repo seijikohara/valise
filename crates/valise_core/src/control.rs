@@ -57,6 +57,27 @@ impl Control {
         }
     }
 
+    /// Returns a control for the next step of an operation. The step reports its progress
+    /// after the finished part in `done`, and all totals become those of `done`.
+    pub(crate) fn next_step(&self, done: Progress) -> Self {
+        let on_progress = self.on_progress.clone().map(|on_progress| {
+            let report = move |progress: Progress| {
+                on_progress(Progress {
+                    bytes: done.bytes.saturating_add(progress.bytes),
+                    items: done.items + progress.items,
+                    total_bytes: done.total_bytes,
+                    total_items: done.total_items,
+                    ..progress
+                });
+            };
+            Arc::new(report) as Arc<dyn Fn(Progress) + Send + Sync>
+        });
+        Self {
+            is_canceled: self.flag(),
+            on_progress,
+        }
+    }
+
     /// Ends the operation as soon as possible.
     pub fn cancel(&self) {
         self.is_canceled.store(true, Ordering::Relaxed);

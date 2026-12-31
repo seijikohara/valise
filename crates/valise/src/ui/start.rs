@@ -26,11 +26,16 @@ use crate::{
     format,
     model::Content,
     settings::Settings,
-    theme::{BODY, content_color},
+    theme::{BODY, content_color, scaled},
     windows,
 };
 
 pub const WINDOW_SIZE: Size<Pixels> = size(px(560.), px(420.));
+
+/// Returns the size of the window. `scale` is the result of [`crate::theme::text_scale`].
+pub fn window_size(scale: f32) -> Size<Pixels> {
+    WINDOW_SIZE.map(|side| side * scale)
+}
 
 /// The width breaks the text between its two parts.
 const TEXT_WIDTH: f32 = 250.;
@@ -50,7 +55,7 @@ pub struct StartView {
     focus: FocusHandle,
     /// The archives that do not exist any more.
     missing: HashSet<PathBuf>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl StartView {
@@ -79,6 +84,7 @@ impl StartView {
             _subscriptions: [
                 windows::follow_appearance(window, cx),
                 cx.observe_global::<Settings>(|_, cx| cx.notify()),
+                windows::follow_text_size(window, cx, |_, scale| window_size(scale)),
             ],
         }
     }
@@ -112,7 +118,7 @@ impl Render for StartView {
                     .child(render_case(cx))
                     .child(
                         div()
-                            .max_w(px(TEXT_WIDTH))
+                            .max_w(scaled(TEXT_WIDTH))
                             .text_size(BODY)
                             .line_height(relative(1.5))
                             .text_center()

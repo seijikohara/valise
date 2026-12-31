@@ -7,13 +7,13 @@ use std::{
 };
 
 use valise_core::{
-    Archive, ConflictPolicy, Control, Error, ExtractOptions, NameEncoding, OpenOptions, Selection,
-    Trash,
+    Archive, ConflictPolicy, Control, Error, ExistingItem, ExtractOptions, NameEncoding,
+    OpenOptions, Selection, Trash, TrashError,
 };
 
 use crate::common::{
     CpioRecord, MODIFIED, TarRecord, directory, extract, file, find, fixture, folder, hard_link,
-    link, newc, noise, open, read, rpm, run, tar, trash, tree, write, zip,
+    link, newc, no_trash, noise, not_replaced, open, read, rpm, run, tar, trash, tree, write, zip,
 };
 
 const QUARANTINE: &str = "0083;65000000;Browser;12345678-1234-1234-1234-123456789012";
@@ -342,19 +342,22 @@ fn all_replaced_items_move_to_the_trash_at_once() {
         };
         archive.extract(&selection, &out, &options, &Control::default())
     };
-    // Without a working trash, the items stay as they are.
-    let broken = Trash::new(|_| Err("The volume has no trash.".to_owned()));
+    // Without a trash, the items stay as they are.
     for (trash, explanation) in [
         (None, "no trash"),
-        (Some(broken), "The volume has no trash"),
+        (Some(no_trash()), "The volume has no trash"),
     ] {
         let error = replace(trash).unwrap_err();
         assert!(
-            matches!(&error, Error::NotReplaced { path, reason }
-                if *path == out.join("a") && reason.contains(explanation)),
+            matches!(&error, Error::NotReplaced { items, reason }
+                if items.iter().map(ExistingItem::path).eq([out.join("a"), out.join("b")])
+                    && reason.contains(explanation)),
             "{error}"
         );
-        assert!(error.to_string().contains("“Keep both”"), "{error}");
+        assert!(
+            error.to_string().contains("keep the existing item"),
+            "{error}"
+        );
         assert_eq!(tree(&out), before);
     }
     let (trash, trash_content) = trash(folder.path());
@@ -366,6 +369,48 @@ fn all_replaced_items_move_to_the_trash_at_once() {
         "Replaced items/b=old b",
     ];
     assert_eq!(trash_content(), expected);
+}
+
+#[test]
+fn deletes_replaced_items_only_with_a_permission() {
+    let folder = folder();
+    let path = folder.path().join("archive.tar");
+    write(&path, tar(&[file("a", b"1"), file("b", b"2")]));
+    let archive = open(&path);
+    let selection = Selection::Items(archive.roots().to_vec());
+    let out = folder.path().join("out");
+    write(&out.join("a"), "old a");
+    write(&out.join("b/c"), "old c");
+    let before = tree(&out);
+    let replace = |trash, may_delete: &[ExistingItem]| {
+        let options = ExtractOptions {
+            conflict: ConflictPolicy::Replace,
+            trash: Some(trash),
+            may_delete: may_delete.to_vec(),
+            ..ExtractOptions::default()
+        };
+        archive.extract(&selection, &out, &options, &Control::default())
+    };
+    let items = not_replaced(replace(no_trash(), &[]).unwrap_err());
+    // The permission does not include the folder.
+    let error = replace(no_trash(), &items[..1]).unwrap_err();
+    assert_eq!(not_replaced(error), items);
+    assert_eq!(tree(&out), before);
+
+    // The permission concerns the content that the user knows.
+    write(&out.join("b/d"), "new d");
+    let error = replace(no_trash(), &items).unwrap_err();
+    let items = not_replaced(error);
+    assert_eq!(tree(&out).len(), before.len() + 1);
+
+    // A working trash still receives the items.
+    let (trash, trash_content) = trash(folder.path());
+    replace(trash, &items).unwrap();
+    assert_eq!(trash_content().len(), 5);
+
+    let items = not_replaced(replace(no_trash(), &[]).unwrap_err());
+    replace(no_trash(), &items).unwrap();
+    assert_eq!(tree(&out), ["a=1", "b=2"]);
 }
 
 #[test]
@@ -412,8 +457,9 @@ fn a_replaced_item_keeps_the_case_of_its_name() {
         };
         extract_with(&archive, &out, &options)
     };
-    let error = replace(Trash::new(|_| Err("The trash is full.".to_owned()))).unwrap_err();
-    assert!(matches!(error, Error::NotReplaced { .. }), "{error}");
+    let full = Trash::new(|_| Err(TrashError::Failed("The trash is full.".to_owned())));
+    let error = replace(full).unwrap_err();
+    assert!(matches!(error, Error::TrashFailed { .. }), "{error}");
     assert_eq!(tree(&out), ["d/", "d/old=old"]);
 
     let (trash, trash_content) = trash(folder.path());
@@ -539,7 +585,7 @@ fn skips_the_files_of_macos() {
         zip(&[
             ("d/a", b"1"),
             ("d/.DS_Store", b"2"),
-            ("__MACOSX/d/._a", b"3"),
+            ("__MACOSX/d/._a", b"\x00\x05\x16\x07"),
         ]),
     );
     let archive = open(&path);

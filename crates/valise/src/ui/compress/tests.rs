@@ -73,6 +73,20 @@ fn the_choices_change_the_archive(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_metadata_of_the_mac_is_a_choice(cx: &mut TestAppContext) {
+    const TAG: &str = "com.apple.metadata:_kMDItemUserTags";
+    let (folder, mut window) = open_items(&["trip/plan.txt"], Values::default(), cx);
+    let plan = folder.path().join("trip/plan.txt");
+    let flags = rustix::fs::XattrFlags::empty();
+    rustix::fs::setxattr(&plan, TAG, b"Red", flags).unwrap();
+    window.click("keep-mac-metadata");
+    assert!(window.read(|view, _| view.form.keeps_mac_metadata));
+    window.click("create");
+    let path = folder.path().join("trip.zip");
+    assert_eq!(files(&path), ["__MACOSX/trip/._plan.txt", "trip/plan.txt"]);
+}
+
+#[gpui_kit::test]
 fn an_existing_archive_is_a_question(cx: &mut TestAppContext) {
     let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
     let path = folder.path().join("trip.zip");
@@ -81,7 +95,31 @@ fn an_existing_archive_is_a_question(cx: &mut TestAppContext) {
     assert!(window.has_dialog());
     window.click("cancel");
     assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert!(window.desktop.replaced.lock().unwrap().is_empty());
     window.click("create");
+    window.click("confirm");
+    assert_eq!(files(&path).len(), 2);
+    let replaced = window.desktop.replaced.lock().unwrap();
+    assert_eq!(*replaced, [std::path::Path::new("trip.zip")]);
+}
+
+#[gpui_kit::test]
+fn a_volume_without_a_trash_needs_a_second_permission(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    let path = folder.path().join("trip.zip");
+    fs::write(&path, "old").unwrap();
+    *window.desktop.replace_error.lock().unwrap() = Some("The volume has no trash.".to_owned());
+    for answer in ["enter", "escape"] {
+        window.click("create");
+        window.click("confirm");
+        assert!(window.has_dialog());
+        // The first focus is on "Cancel".
+        window.press(answer);
+        assert!(!window.has_dialog());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
+    window.click("create");
+    window.click("confirm");
     window.click("confirm");
     assert_eq!(files(&path).len(), 2);
 }

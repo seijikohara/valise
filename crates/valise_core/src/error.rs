@@ -2,6 +2,8 @@
 
 use std::{io, path::PathBuf};
 
+use crate::{ExistingItem, LeftOutReason};
+
 /// Explains why a function of this crate failed. The text tells the user what
 /// happened, and what to do next.
 #[derive(Debug, thiserror::Error)]
@@ -96,18 +98,98 @@ pub enum Error {
         file_name(.0)
     )]
     ReplacesArchive(PathBuf),
-    /// An existing item did not move to the Trash, so the extraction did not replace
-    /// it.
+    /// The volume of an existing item has no Trash, so the operation did not replace the
+    /// item. The user can allow Valise to delete the items permanently.
     #[error(
-        "Valise did not replace “{}”, because the item cannot move to the Trash: {} Extract the \
-         archive again, and select “Keep both”",
-        file_name(path),
-        sentence(reason)
+        "Valise did not replace {}, because the Trash is not available: {reason} Try again, and \
+         keep the existing items",
+        match items.as_slice() {
+            [item] => format!("“{}”", file_name(item.path())),
+            items => format!("{} items", items.len()),
+        }
     )]
     NotReplaced {
+        /// The existing items. They are unchanged.
+        items: Vec<ExistingItem>,
+        /// The explanation of the operating system as a sentence.
+        reason: String,
+    },
+    /// The volume of an existing item has no Trash, and Valise cannot read the whole item. The
+    /// user cannot allow the deletion of unknown content, so the item stays.
+    #[error(
+        "Valise did not replace “{}”, because the Trash is not available and Valise cannot read \
+         “{}”: {reason} Correct the permissions, or keep the existing items. Then try again",
+        file_name(.item),
+        file_name(.path)
+    )]
+    NotExamined {
         /// The existing item. It is unchanged.
+        item: PathBuf,
+        /// The part of the item that Valise cannot read.
         path: PathBuf,
-        /// The explanation of the operating system.
+        /// The explanation of the operating system as a sentence.
+        reason: String,
+    },
+    /// The volume of an existing item has no Trash, and a part of the item disappeared twice while
+    /// Valise read the item. The item stays, because its content is unknown.
+    #[error(
+        "Valise did not replace “{}”, because the Trash is not available. Another application \
+         changes the item. Try again",
+        file_name(.0)
+    )]
+    KeepsChanging(PathBuf),
+    /// An existing item did not move to the Trash of its volume, so the operation did not
+    /// replace it.
+    #[error(
+        "Valise did not replace {}, because the move to the Trash failed: {reason} Correct the \
+         cause, and try again",
+        match paths.as_slice() {
+            [path] => format!("“{}”", file_name(path)),
+            paths => format!("{} items", paths.len()),
+        }
+    )]
+    TrashFailed {
+        /// The existing items. They are unchanged.
+        paths: Vec<PathBuf>,
+        /// The explanation of the operating system as a sentence.
+        reason: String,
+    },
+    /// A name for an item of an archive is not possible.
+    #[error(
+        "“{0}” is not a possible name. Enter a name without “/” and “\\” that is not longer than \
+         255 characters"
+    )]
+    InvalidName(String),
+    /// An archive cannot contain a new item, so the changes did not start.
+    #[error(
+        "Valise did not change the archive, because it cannot add “{}”: {reason}. Correct the \
+         cause, or remove the item from the changes. Then save again",
+        file_name(.path)
+    )]
+    NotAdded {
+        /// The path on the disk.
+        path: PathBuf,
+        /// The reason that the archive cannot contain the item.
+        reason: LeftOutReason,
+    },
+    /// The changes remove all items of an archive.
+    #[error(
+        "The changes remove all items. Keep at least one item, or move the archive to the Trash in \
+         the Finder"
+    )]
+    NothingRemains,
+    /// The check of a changed archive found an error, so the old archive stays.
+    #[error(
+        "Valise did not change the archive. {}",
+        .item.as_ref().map_or_else(
+            || format!("The changed copy is not correct: {reason} Try again"),
+            |item| format!("The copy of “{item}” is not correct: {reason} Try again"),
+        )
+    )]
+    NotSaved {
+        /// The path of the wrong item in the archive. `None` means the archive itself.
+        item: Option<String>,
+        /// The explanation of the decoder as a sentence.
         reason: String,
     },
     /// The user canceled the operation.
@@ -169,7 +251,7 @@ fn file_name(path: &std::path::Path) -> String {
 }
 
 /// Returns the text with a full stop at the end.
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     format!("{}.", text.trim_end_matches(['.', '。']))
 }
 

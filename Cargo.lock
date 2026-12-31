@@ -7828,6 +7828,7 @@ dependencies = [
  "image",
  "jiff 1.1.1",
  "log",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -7853,6 +7854,7 @@ dependencies = [
  "thiserror 2.0.27",
  "unicode-normalization",
  "valise_libarchive",
+ "valise_macos",
  "zip",
  "zstd",
 ]
@@ -7871,12 +7873,14 @@ name = "valise_macos"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "libc",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers",
  "raw-window-handle",
+ "rustix",
  "tempfile",
 ]
 

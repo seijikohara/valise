@@ -11,7 +11,7 @@ use gpui_kit::{
     Window, base::Root, component::WindowExt as _, test::TestWindowExt as _,
 };
 use tempfile::TempDir;
-use valise_core::{Archive, Control, CreateOptions, OpenOptions, create};
+use valise_core::{Archive, Control, CreateOptions, OpenOptions, Trash, create};
 
 use crate::{
     desktop::Pretend,
@@ -38,6 +38,8 @@ pub fn archive_file_with(
     let tops: Vec<PathBuf> = tops.map(|entry| entry.unwrap().path()).collect();
     let options = CreateOptions {
         exclusions: Vec::new(),
+        // The replaced archive ends together with its hidden folder.
+        trash: Some(Trash::new(|_| Ok(()))),
         ..options
     };
     let path = folder.join(name);

@@ -25,12 +25,31 @@ const SMALLEST_BLOCK: u64 = 4 << 20;
 
 /// Writes an archive in the format of the options, and returns the output.
 pub fn write<W: Write>(job: &Job<'_>, output: W) -> Result<W, Error> {
+    compress(job, Some(job.options.format), output, |output| {
+        let mut writer = Writer::new(output).map_err(|error| to_error(job, error))?;
+        add(job, &mut writer)?;
+        writer.finish().map_err(|error| to_error(job, error))
+    })
+}
+
+/// Compresses the data of `write_content` as in the given format, and returns the output.
+/// `None` means no compression.
+pub fn compress<W: Write>(
+    job: &Job<'_>,
+    format: Option<CreateFormat>,
+    mut output: W,
+    write_content: impl FnOnce(&mut dyn Write) -> Result<(), Error>,
+) -> Result<W, Error> {
     let level = job.options.level;
     let threads =
         available_parallelism().map_or(1, |count| u32::try_from(count.get()).unwrap_or(u32::MAX));
     let to_error = |error| job.fail(error);
-    match job.options.format {
-        CreateFormat::TarZst => {
+    match format {
+        None => {
+            write_content(&mut output)?;
+            Ok(output)
+        }
+        Some(CreateFormat::TarZst) => {
             let level = match level {
                 Level::Fast => 1,
                 Level::Normal => 6,
@@ -41,10 +60,10 @@ pub fn write<W: Write>(job: &Job<'_>, output: W) -> Result<W, Error> {
                 .include_checksum(true)
                 .and_then(|()| encoder.multithread(threads))
                 .map_err(to_error)?;
-            write_entries(job, &mut encoder)?;
+            write_content(&mut encoder)?;
             encoder.finish()
         }
-        CreateFormat::TarXz => {
+        Some(CreateFormat::TarXz) => {
             let (level, threads) = match level {
                 Level::Fast => (1, threads),
                 Level::Normal => (6, threads),
@@ -58,7 +77,7 @@ pub fn write<W: Write>(job: &Job<'_>, output: W) -> Result<W, Error> {
             encoder
                 .set_cancellation(job.control.flag())
                 .map_err(to_error)?;
-            write_entries(job, &mut encoder)?;
+            write_content(&mut encoder)?;
             encoder.finish()
         }
         _ => {
@@ -70,19 +89,23 @@ pub fn write<W: Write>(job: &Job<'_>, output: W) -> Result<W, Error> {
             // The header contains no time, so the same files result in the same
             // archive.
             let mut encoder = GzEncoder::new(output, Compression::new(level));
-            write_entries(job, &mut encoder)?;
+            write_content(&mut encoder)?;
             encoder.finish()
         }
     }
     .map_err(to_error)
 }
 
-fn write_entries(job: &Job<'_>, output: impl Write) -> Result<(), Error> {
-    let to_error = |error| match error {
+pub fn to_error(job: &Job<'_>, error: valise_libarchive::Error) -> Error {
+    match error {
         valise_libarchive::Error::Io(error) => job.fail(error),
         error @ valise_libarchive::Error::Archive { .. } => job.fail(io::Error::other(error)),
-    };
-    let mut writer = Writer::new(output).map_err(to_error)?;
+    }
+}
+
+/// Adds all items to an archive.
+pub fn add(job: &Job<'_>, writer: &mut Writer<'_>) -> Result<(), Error> {
+    let to_error = |error| to_error(job, error);
     let mut buffer = vec![0; BUFFER_SIZE];
     for source in job.sources {
         let kind = match &source.kind {
@@ -116,5 +139,5 @@ fn write_entries(job: &Job<'_>, output: impl Write) -> Result<(), Error> {
             }
         }
     }
-    writer.finish().map_err(to_error)
+    Ok(())
 }

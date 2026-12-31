@@ -92,7 +92,7 @@ pub const OTHER: &[(&str, Draw)] = &[
         let paths = vec![demo::trip(home)?, demo::japanese(home)?];
         let notes = home.join("Downloads/Notes.zip");
         std::fs::write(&notes, "These are only notes")?;
-        let size = extract::window_size(paths.len() + 1);
+        let size = extract::window_size(paths.len() + 1, 1.);
         let mut scene = Scene::open(values, size, appearance, |window, cx| {
             ExtractView::new(vec![notes], window, cx)
         })?;
@@ -100,16 +100,35 @@ pub const OTHER: &[(&str, Draw)] = &[
         scene.capture()
     }),
     ("other-extract-ended", |home, appearance| {
-        extract(home, appearance)?.picture()
+        extract(home, Values::default(), appearance)?.picture()
     }),
     ("other-extract-conflict", |home, appearance| {
         let path = demo::trip(home)?;
         let folder = home.join("Downloads/Trip to Kyoto");
         std::fs::create_dir_all(&folder)?;
-        let size = extract::window_size(1);
+        let size = extract::window_size(1, 1.);
         let scene = Scene::open(Values::default(), size, appearance, |window, cx| {
             ExtractView::new(vec![path], window, cx)
         })?;
+        let picture = scene.picture();
+        std::fs::remove_dir(&folder)?;
+        picture
+    }),
+    ("other-extract-deletion", |home, appearance| {
+        let path = demo::trip(home)?;
+        let folder = home.join("Downloads/Trip to Kyoto");
+        std::fs::create_dir_all(&folder)?;
+        let size = extract::window_size(1, 1.);
+        let mut scene = Scene::open(Values::default(), size, appearance, |window, cx| {
+            ExtractView::new(vec![path], window, cx)
+        })?;
+        *scene
+            .desktop
+            .replace_error
+            .lock()
+            .expect("no test thread failed") =
+            Some("The volume “Backup” doesn’t have a Trash.".to_owned());
+        scene.click("replace")?;
         let picture = scene.picture();
         std::fs::remove_dir(&folder)?;
         picture
@@ -216,6 +235,31 @@ pub const OTHER: &[(&str, Draw)] = &[
         scene.press("down down right down")?;
         scene.picture()
     }),
+    ("other-large-text", |home, appearance| {
+        let path = demo::long_names(home)?;
+        let mut scene = Scene::open(
+            large_text(),
+            archive::MIN_WINDOW_SIZE,
+            appearance,
+            |window, cx| ArchiveView::new(path, window, cx),
+        )?;
+        scene.press("down down down")?;
+        scene.picture()
+    }),
+    ("other-large-content", |home, appearance| {
+        let mut scene = archive(&demo::trip(home)?, large_text(), appearance)?;
+        scene.press("down down down down down right down")?;
+        scene.picture()
+    }),
+    ("other-large-compress", |home, appearance| {
+        compress(home, large_text(), appearance)?.picture()
+    }),
+    ("other-large-settings", |_, appearance| {
+        settings(large_text(), None, appearance)
+    }),
+    ("other-large-extract", |home, appearance| {
+        extract(home, large_text(), appearance)?.picture()
+    }),
     ("other-no-result", |home, appearance| {
         let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
         scene.press("cmd-f o s a k a")?;
@@ -238,6 +282,120 @@ pub const OTHER: &[(&str, Draw)] = &[
         let picture = scene.picture();
         std::fs::remove_dir(&folder)?;
         picture
+    }),
+    ("other-changes", |home, appearance| {
+        changes(home, Values::default(), appearance)?.picture()
+    }),
+    ("other-changes-large", |home, appearance| {
+        changes(home, large_text(), appearance)?.picture()
+    }),
+    ("other-changes-narrow", |home, appearance| {
+        narrow_changes(home, Values::default(), appearance)?.picture()
+    }),
+    ("other-changes-narrow-large", |home, appearance| {
+        narrow_changes(home, large_text(), appearance)?.picture()
+    }),
+    ("other-changes-narrow-extracting", |home, appearance| {
+        let folder = home.join(format!("Templates/{appearance:?}"));
+        std::fs::create_dir_all(&folder)?;
+        let mut scene = narrow_changes(home, large_text(), appearance)?;
+        scene.extract_partly(folder)?;
+        scene.capture()
+    }),
+    ("other-left-out", |home, appearance| {
+        let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
+        scene.add(vec![demo::trip_files(home)?])?;
+        scene.click("keep-both")?;
+        scene.click("show-left-out")?;
+        scene.picture()
+    }),
+    ("other-left-out-large", |home, appearance| {
+        let mut scene = narrow_changes(home, large_text(), appearance)?;
+        scene.click("show-left-out")?;
+        scene.picture()
+    }),
+    ("other-saved", |home, appearance| {
+        let path = home.join("Downloads/Trip.zip");
+        std::fs::copy(demo::trip(home)?, &path)?;
+        let mut scene = archive(&path, Values::default(), appearance)?;
+        scene.add(vec![demo::trip_files(home)?])?;
+        scene.click("keep-both")?;
+        scene.press("cmd-s")?;
+        scene.picture()
+    }),
+    ("other-saved-large", |home, appearance| {
+        let path = home.join("Downloads/Trip.zip");
+        std::fs::copy(demo::trip(home)?, &path)?;
+        let mut scene = narrow(&path, large_text(), appearance)?;
+        scene.add(vec![demo::trip_files(home)?])?;
+        scene.click("keep-both")?;
+        scene.press("cmd-s")?;
+        scene.picture()
+    }),
+    ("other-replace-folder", |home, appearance| {
+        let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
+        scene.add(vec![demo::trip_files(home)?])?;
+        scene.picture()
+    }),
+    ("other-replace-folder-large", |home, appearance| {
+        let mut scene = narrow(&demo::trip(home)?, large_text(), appearance)?;
+        scene.add(vec![demo::trip_files(home)?])?;
+        scene.picture()
+    }),
+    ("other-hidden-item", |home, appearance| {
+        let path = demo::hidden_item(home)?;
+        let mut scene = archive(&path, Values::default(), appearance)?;
+        scene.press("end cmd-backspace cmd-s")?;
+        scene.picture()
+    }),
+    ("other-hidden-item-large", |home, appearance| {
+        let mut scene = narrow(&demo::hidden_item(home)?, large_text(), appearance)?;
+        scene.press("end cmd-backspace cmd-s")?;
+        scene.picture()
+    }),
+    ("other-unsaved-archive", |home, appearance| {
+        let folder = home.join(format!("Pictures/{appearance:?}"));
+        std::fs::create_dir_all(&folder)?;
+        let values = Values {
+            destination: Destination::Folder,
+            folder: Some(folder),
+            moves_to_trash: true,
+            ..Values::default()
+        };
+        let mut scene = changes(home, values, appearance)?;
+        scene.press("escape cmd-e")?;
+        scene.picture()
+    }),
+    ("other-unsaved-archive-large", |home, appearance| {
+        let folder = home.join(format!("Shared/{appearance:?}"));
+        std::fs::create_dir_all(&folder)?;
+        let values = Values {
+            destination: Destination::Folder,
+            folder: Some(folder),
+            moves_to_trash: true,
+            ..large_text()
+        };
+        let mut scene = narrow_changes(home, values, appearance)?;
+        scene.press("escape cmd-e")?;
+        scene.picture()
+    }),
+    ("other-rename", |home, appearance| {
+        let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
+        scene.press("end f2 / enter")?;
+        scene.picture()
+    }),
+    ("other-add-conflict", |home, appearance| {
+        let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
+        let file = demo::trip_files(home)?.join("Itinerary.md");
+        scene.press("end")?;
+        scene.add(vec![file])?;
+        scene.picture()
+    }),
+    ("other-read-only", |_, appearance| {
+        let path = demo::read_only();
+        let mut scene = archive(&path, Values::default(), appearance)?;
+        scene.press("home cmd-backspace")?;
+        scene.picture()
     }),
     ("other-extracting", |home, appearance| {
         let folder = home.join(format!("Desktop/{appearance:?}"));
@@ -290,21 +448,33 @@ pub const OTHER: &[(&str, Draw)] = &[
     }),
 ];
 
+/// Returns the settings with the largest text.
+fn large_text() -> Values {
+    Values {
+        text_size: 22,
+        ..Values::default()
+    }
+}
+
 /// Extracts three archives. Two of them have problems, so the window stays open.
-fn extract(home: &Path, appearance: WindowAppearance) -> Result<Scene<ExtractView>> {
+fn extract(
+    home: &Path,
+    values: Values,
+    appearance: WindowAppearance,
+) -> Result<Scene<ExtractView>> {
     let folder = home.join(format!("Public/{appearance:?}"));
     std::fs::create_dir_all(&folder)?;
     let values = Values {
         destination: Destination::Folder,
         folder: Some(folder),
-        ..Values::default()
+        ..values
     };
     // The example creates the folder of the archives together with the first one.
     let (damaged, trip) = (demo::damaged(home)?, demo::trip(home)?);
     let notes = home.join("Downloads/Notes.zip");
     std::fs::write(&notes, "These are only notes")?;
     let paths = vec![damaged, notes, trip];
-    let size = extract::window_size(paths.len());
+    let size = extract::window_size(paths.len(), 1.);
     Scene::open(values, size, appearance, |window, cx| {
         ExtractView::new(paths, window, cx)
     })
@@ -317,7 +487,8 @@ fn settings(
     appearance: WindowAppearance,
 ) -> Result<RgbaImage> {
     const UTILITY: &str = "/System/Library/CoreServices/Applications/Archive Utility.app";
-    let mut scene = Scene::open(values, start::WINDOW_SIZE, appearance, StartView::new)?;
+    let size = start::window_size(f32::from(values.text_size) / 16.);
+    let mut scene = Scene::open(values, size, appearance, StartView::new)?;
     for extension in ["zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz"] {
         scene.set_apps(extension, &[UTILITY]);
     }
@@ -348,6 +519,57 @@ fn compress(
     Scene::open(values, size, appearance, |window, cx| {
         CompressView::new(items, window, cx)
     })
+}
+
+/// Shows an archive with changes of each kind.
+fn changes(
+    home: &Path,
+    values: Values,
+    appearance: WindowAppearance,
+) -> Result<Scene<ArchiveView>> {
+    let mut scene = archive(&demo::trip(home)?, values, appearance)?;
+    let files = vec![
+        demo::notes(home)?,
+        demo::trip_files(home)?.join("Photos/Tea house.jpg"),
+    ];
+    scene.press("end")?;
+    scene.add(files)?;
+    scene.press("cmd-backspace up f2 cmd-a R o u t e s . g p x enter up")?;
+    Ok(scene)
+}
+
+/// Shows many changes in the smallest window.
+fn narrow_changes(
+    home: &Path,
+    values: Values,
+    appearance: WindowAppearance,
+) -> Result<Scene<ArchiveView>> {
+    let mut scene = narrow(&demo::trip(home)?, values, appearance)?;
+    let trip = demo::trip_files(home)?;
+    let photos = trip.join("Photos");
+    let files = vec![
+        demo::notes(home)?,
+        photos.join("Tea house.jpg"),
+        photos.join("Night train.jpg"),
+        photos.join("Arashiyama.jpg"),
+        photos.join("Kinkaku-ji.jpg"),
+        trip,
+    ];
+    scene.press("end")?;
+    scene.add(files)?;
+    scene.press("cmd-backspace up")?;
+    Ok(scene)
+}
+
+/// Opens the smallest window of an archive.
+fn narrow(path: &Path, values: Values, appearance: WindowAppearance) -> Result<Scene<ArchiveView>> {
+    let path = path.to_owned();
+    Scene::open(
+        values,
+        archive::MIN_WINDOW_SIZE,
+        appearance,
+        |window, cx| ArchiveView::new(path, window, cx),
+    )
 }
 
 /// Opens the window of an archive.
@@ -482,6 +704,14 @@ impl Scene<ExtractView> {
 }
 
 impl Scene<ArchiveView> {
+    /// Adds files to the archive without the panel of macOS.
+    fn add(&mut self, files: Vec<PathBuf>) -> Result<()> {
+        let view = self.view.clone();
+        self.update(|window, cx| {
+            view.update(cx, |view, cx| view.add_paths(files, window, cx));
+        })
+    }
+
     /// Starts an extraction, and stops after a part of the messages.
     fn extract_partly(&mut self, folder: PathBuf) -> Result<()> {
         const STEPS: usize = 3;

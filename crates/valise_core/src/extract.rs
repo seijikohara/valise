@@ -13,6 +13,10 @@
 //! 3. The links are the last step, so no write can follow a link.
 //! 4. The extraction checks each link on the disk, and removes it if it leads
 //!    outside. The disk knows which names it treats as equal.
+//!
+//! A volume without extended attributes, such as exFAT, keeps the attributes of the file "x"
+//! in the file "._x". macOS replaces an ordinary file with the name "._x" without an error.
+//! The extraction therefore creates such a file only if no item "x" exists.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -26,13 +30,14 @@ use std::{
 use rustix::{fs::XattrFlags, io::Errno};
 
 use crate::{
-    Archive, Control, Entry, EntryId, EntryKind, Error, Refusal, Trash,
+    Archive, Control, Entry, EntryId, EntryKind, Error, ExistingItem, MacMetadata, Refusal, Trash,
     archive::{BUFFER_SIZE, check_found},
     control::Meter,
-    files::{Moves, create_unique, exists, identity},
+    files::{Moves, create_unique, exists, identity, is_unsupported, rename_new},
     format::{Data, Flow, Wanted},
+    mac_metadata::{self, Start},
     safety::{Found, LONGEST_PATH, resolve_link},
-    staging::Staging,
+    staging::{Staging, companion_owner, has_companions},
     volumes,
 };
 
@@ -53,6 +58,10 @@ const RESERVE_SHARE: u64 = 100;
 const QUARANTINE: &str = "com.apple.quarantine";
 /// The folder in the hidden folder for the new items.
 const NEW_FOLDER: &str = "items";
+/// The folder in the hidden folder for the metadata of the Mac.
+const METADATA_FOLDER: &str = "Mac metadata";
+/// The folder in the hidden folder for the postponed files.
+const POSTPONED_FOLDER: &str = "Postponed files";
 /// The longest quarantine attribute that the extraction copies, in bytes.
 const LONGEST_QUARANTINE: usize = 4096;
 
@@ -100,9 +109,21 @@ pub struct ExtractOptions {
     /// The place for the items that [`ConflictPolicy::Replace`] replaces. Without it, the
     /// extraction replaces no item, and returns [`Error::NotReplaced`].
     pub trash: Option<Trash>,
+    /// The existing items that Valise deletes if their volume has no trash. Ask the
+    /// user after [`Error::NotReplaced`], and pass the items of the error. An item that
+    /// changed after the answer stays, and the extraction returns the error again.
+    pub may_delete: Vec<ExistingItem>,
     /// Whether the extraction contains the files that macOS made for its own use, such
     /// as "`__MACOSX`". An item in [`Selection::Items`] is always part of it.
     pub includes_mac_metadata: bool,
+    /// The functions that restore Finder tags and other extended attributes. They have no
+    /// effect together with `includes_mac_metadata`, because the metadata is then a part of
+    /// the new items.
+    pub mac_metadata: Option<MacMetadata>,
+    /// Whether `mac_metadata` also restores access control lists. Such a list can prevent a
+    /// later change of the new item. The extraction ignores the lists of an archive with
+    /// the quarantine attribute, because they can give access to other users.
+    pub restores_access_lists: bool,
     /// Whether the content can be much larger than the archive. Ask the user after
     /// [`Error::SuspiciousSize`].
     pub allows_suspicious_size: bool,
@@ -128,6 +149,16 @@ pub struct Extraction {
     pub renamed: Vec<PathBuf>,
     /// The existing items that [`ConflictPolicy::Skip`] left unchanged.
     pub skipped: Vec<PathBuf>,
+    /// The new items that did not get their metadata of the Mac, for example because the
+    /// metadata is damaged.
+    pub without_metadata: Vec<PathBuf>,
+    /// The new files that [`Entry::is_mac_metadata`] describes as metadata because of their
+    /// names. Only the extraction found that they are ordinary files.
+    pub hidden_files: Vec<PathBuf>,
+    /// The paths in the archive of similar files next to the items in [`Selection::Items`]. They
+    /// are no part of the selection, so the extraction left them out. The list contains only
+    /// the files that the extraction read, because they could have been metadata of an item.
+    pub left_out_files: Vec<String>,
 }
 
 /// An item that Valise did not extract.
@@ -171,6 +202,8 @@ struct Layout {
     /// The name of the folder around the items.
     wrapper: Option<String>,
     tops: Vec<EntryId>,
+    /// The other items at the top of the archive. They look like metadata of the Mac.
+    hidden: Vec<EntryId>,
 }
 
 impl Archive {
@@ -210,8 +243,9 @@ impl Archive {
     /// Returns [`Error::PasswordRequired`] or [`Error::WrongPassword`] for encrypted
     /// items, [`Error::SuspiciousSize`] for a possible trap, and other errors if the
     /// archive is damaged or if the destination is not writable. Returns
-    /// [`Error::ReplacesArchive`] or [`Error::NotReplaced`] if an existing item has to
-    /// stay. Offer [`ConflictPolicy::KeepBoth`] in these cases.
+    /// [`Error::ReplacesArchive`], [`Error::NotReplaced`], [`Error::NotExamined`],
+    /// [`Error::KeepsChanging`], or [`Error::TrashFailed`] if an existing item has to stay. Offer
+    /// [`ConflictPolicy::KeepBoth`] in these cases.
     pub fn extract(
         &self,
         selection: &Selection,
@@ -235,7 +269,7 @@ impl Archive {
                 Some(_) => {}
                 None => layout.tops.retain(|id| !skip(&self.entry(*id).name)),
             }
-            if layout.tops.is_empty() && !result.skipped.is_empty() {
+            if layout.tops.is_empty() && layout.hidden.is_empty() && !result.skipped.is_empty() {
                 return Ok(result);
             }
         }
@@ -250,14 +284,18 @@ impl Archive {
         }
 
         let mut staging = Staging::new(destination, options.recovery_folder.as_deref())?;
-        let mut writer = StagingWriter::new(self, options, &staging, &layout)?;
+        let mut writer = StagingWriter::new(self, options, &staging, destination, &layout)?;
         writer.is_whole = *selection == Selection::All;
         writer.add_items(&layout.tops)?;
+        for id in &layout.hidden {
+            writer.note_hidden(*id, &writer.root.clone());
+        }
         writer.write_files(control)?;
         writer.write_links(control)?;
+        writer.restore_attributes(control)?;
         writer.finish_folders()?;
         control.check()?;
-        if writer.tops.is_empty() {
+        if writer.tops.is_empty() && result.skipped.is_empty() {
             return Err(Error::NothingToExtract);
         }
         let StagingWriter {
@@ -268,6 +306,9 @@ impl Archive {
             root,
             mut tops,
             quarantine,
+            metadata,
+            hidden_files,
+            left_out_files,
             ..
         } = writer;
         tops.sort_unstable();
@@ -282,12 +323,29 @@ impl Archive {
             options,
             &replaceable,
             quarantine.as_deref(),
-            &mut staging,
+            Moves::new(&mut staging, control),
         )?;
         result.skipped.extend(placed.skipped);
         let placed = placed.items;
+        result.without_metadata = metadata.failures;
+        // A list can forbid the move of an item, so this step comes after the moves. The
+        // content of a folder stands before the folder.
+        if let Some(functions) = options.mac_metadata {
+            for (item, source) in metadata.access_lists.iter().rev() {
+                let Some(path) = final_paths(std::slice::from_ref(item), &placed).pop() else {
+                    continue;
+                };
+                if let Err(error) = (functions.unpack_access_list)(source, &path) {
+                    log::warn!("{} has no access list: {error}", path.display());
+                    result.without_metadata.push(item.clone());
+                }
+            }
+        }
+        result.without_metadata = final_paths(&result.without_metadata, &placed);
         result.refused = refused;
         result.renamed = final_paths(&renamed, &placed);
+        result.hidden_files = final_paths(&hidden_files, &placed);
+        result.left_out_files = left_out_files;
         result.files = files;
         result.bytes = bytes;
         result.items = placed.into_iter().map(|(_, path)| path).collect();
@@ -306,10 +364,9 @@ impl Archive {
         options: &ExtractOptions,
         replaceable: &HashSet<PathBuf>,
         quarantine: Option<&[u8]>,
-        staging: &mut Staging,
+        mut moves: Moves<'_>,
     ) -> Result<Placed, Error> {
         let mut placed = Placed::default();
-        let mut moves = Moves::new(staging);
         for item in new_items {
             let target = destination.join(item.file_name().unwrap_or_default());
             if replaceable.contains(&target) && exists(&target) {
@@ -339,7 +396,7 @@ impl Archive {
             }
             placed.items.push((item.clone(), path));
         }
-        moves.trash_replaced(options.trash.as_ref())?;
+        moves.trash_replaced(options.trash.as_ref(), &options.may_delete)?;
         moves.finish();
         Ok(placed)
     }
@@ -366,10 +423,15 @@ impl Archive {
                     let entry = self.entry(*id);
                     includes_mac_metadata || !entry.is_mac_metadata()
                 };
-                let tops: Vec<EntryId> = self.roots().iter().copied().filter(is_wanted).collect();
+                let (tops, hidden): (Vec<EntryId>, Vec<EntryId>) =
+                    self.roots().iter().copied().partition(is_wanted);
                 let safe = tops.iter().filter(|id| self.entry(**id).refusal.is_none());
                 let wrapper = (safe.count() > 1).then(|| volumes::stem(self.volumes().first()));
-                Layout { wrapper, tops }
+                Layout {
+                    wrapper,
+                    tops,
+                    hidden,
+                }
             }
             Selection::Items(ids) => {
                 // An item inside another selected item comes with it.
@@ -391,6 +453,7 @@ impl Archive {
                 Layout {
                     wrapper: None,
                     tops,
+                    hidden: Vec::new(),
                 }
             }
         }
@@ -431,7 +494,68 @@ struct StagingWriter<'a> {
     tops: Vec<PathBuf>,
     /// The new items that got a number.
     renamed: Vec<PathBuf>,
+    /// The files whose names are the only sign for metadata of the Mac.
+    suspects: HashMap<EntryId, Suspect>,
+    /// The new paths of the folders for [`Self::suspects`]. `None` means that the disk cannot
+    /// store the name.
+    suspect_folders: HashMap<EntryId, Option<PathBuf>>,
+    /// The suspects that are ordinary files.
+    ordinary: HashSet<EntryId>,
+    /// The new paths of the files in `ordinary`.
+    hidden_files: Vec<PathBuf>,
+    /// See [`Extraction::left_out_files`].
+    left_out_files: Vec<String>,
+    /// The hidden folder of the extraction.
+    staging: PathBuf,
+    /// The folder that receives the new items at the end.
+    destination: PathBuf,
+    /// The result of [`has_companions`] after the first call.
+    has_companions: Option<bool>,
+    postponed: Vec<Postponed>,
+    metadata: Metadata,
     files: usize,
+    bytes: u64,
+}
+
+/// An ordinary file with a name that the volume uses for the attributes of another item. The
+/// extraction gives the file its name after it created all other items.
+struct Postponed {
+    id: EntryId,
+    /// The path of the finished file.
+    source: PathBuf,
+    /// The path for the name in the archive.
+    target: PathBuf,
+    /// The size in bytes.
+    size: u64,
+}
+
+/// A file that can contain metadata of the Mac, or be an ordinary file.
+struct Suspect {
+    /// The new folder of the file, or the new folder of the first folder in `folders`.
+    parent: PathBuf,
+    /// The folders that the extraction creates only for an ordinary file.
+    folders: Vec<EntryId>,
+    /// The new item that gets the metadata.
+    owner: Option<EntryId>,
+}
+
+/// The metadata of the Mac during an extraction.
+#[derive(Default)]
+struct Metadata {
+    /// The folder for the files with metadata.
+    folder: PathBuf,
+    /// The items with metadata in the archive, and the items that they belong to.
+    owners: HashMap<EntryId, EntryId>,
+    /// The new path of each item that metadata belongs to. A folder stands before its
+    /// content.
+    paths: Vec<(EntryId, PathBuf)>,
+    /// The files with metadata for these items.
+    files: HashMap<EntryId, PathBuf>,
+    /// The new items with an access control list, and the files with their metadata.
+    access_lists: Vec<(PathBuf, PathBuf)>,
+    /// The new items that did not get their metadata.
+    failures: Vec<PathBuf>,
+    /// The size of the files with metadata.
     bytes: u64,
 }
 
@@ -481,6 +605,7 @@ impl<'a> StagingWriter<'a> {
         archive: &'a Archive,
         options: &'a ExtractOptions,
         staging: &Staging,
+        destination: &Path,
         layout: &Layout,
     ) -> Result<Self, Error> {
         let volume = Volume::of(staging.path())?;
@@ -491,6 +616,13 @@ impl<'a> StagingWriter<'a> {
         if let Some(name) = &layout.wrapper {
             root.push(name);
             fs::create_dir(&root).map_err(Error::file(&root))?;
+        }
+        let mut metadata = Metadata::default();
+        if options.mac_metadata.is_some() && !options.includes_mac_metadata {
+            let found = mac_metadata::find(archive).into_iter();
+            metadata.owners = found.map(|(owner, id)| (id, owner)).collect();
+            metadata.folder = staging.path().join(METADATA_FOLDER);
+            fs::create_dir(&metadata.folder).map_err(Error::file(&metadata.folder))?;
         }
         Ok(Self {
             archive,
@@ -507,6 +639,16 @@ impl<'a> StagingWriter<'a> {
             refused: Vec::new(),
             tops: Vec::new(),
             renamed: Vec::new(),
+            suspects: HashMap::new(),
+            suspect_folders: HashMap::new(),
+            ordinary: HashSet::new(),
+            hidden_files: Vec::new(),
+            left_out_files: Vec::new(),
+            staging: staging.path().to_owned(),
+            destination: destination.to_owned(),
+            has_companions: None,
+            postponed: Vec::new(),
+            metadata,
             files: 0,
             bytes: 0,
         })
@@ -528,28 +670,17 @@ impl<'a> StagingWriter<'a> {
             let path = parent.join(&entry.name);
             match entry.kind {
                 EntryKind::Folder => {
-                    // Two selected folders can have the same name. Inside a folder,
-                    // the names differ only in a way that the disk ignores.
-                    let can_merge = self.is_wrapped || parent != self.root;
-                    let created = create_unique(&path, true, |path| match fs::create_dir(path) {
-                        Err(error)
-                            if can_merge
-                                && error.kind() == io::ErrorKind::AlreadyExists
-                                && path.is_dir() =>
-                        {
-                            Ok(())
+                    if let Some(path) = self.create_folder(id, &parent)? {
+                        for child in entry.children.iter().rev() {
+                            // The caller can select such an item itself.
+                            if self.options.includes_mac_metadata
+                                || !self.archive.entry(*child).is_mac_metadata()
+                            {
+                                rest.push((*child, path.clone()));
+                            } else {
+                                self.note_hidden(*child, &path);
+                            }
                         }
-                        result => result,
-                    });
-                    if let Some(((), path)) = self.accept(id, &path, created)? {
-                        // The caller can select such an item itself.
-                        let is_wanted = |id: &&EntryId| {
-                            self.options.includes_mac_metadata
-                                || !self.archive.entry(**id).is_mac_metadata()
-                        };
-                        let children = entry.children.iter().rev().filter(is_wanted);
-                        rest.extend(children.map(|id| (*id, path.clone())));
-                        self.folders.push((id, path));
                     }
                 }
                 EntryKind::File | EntryKind::HardLink => {
@@ -561,6 +692,69 @@ impl<'a> StagingWriter<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Creates a folder in the new folder `parent`, and returns its path. Returns `None` if the
+    /// disk cannot store the name.
+    fn create_folder(&mut self, id: EntryId, parent: &Path) -> Result<Option<PathBuf>, Error> {
+        let path = parent.join(&self.archive.entry(id).name);
+        // Two selected folders can have the same name. Inside a folder, the names differ
+        // only in a way that the disk ignores.
+        let can_merge = self.is_wrapped || parent != self.root;
+        let created = create_unique(&path, true, |path| match fs::create_dir(path) {
+            Err(error)
+                if can_merge && error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() =>
+            {
+                Ok(())
+            }
+            result => result,
+        });
+        let Some(((), path)) = self.accept(id, &path, created)? else {
+            return Ok(None);
+        };
+        self.folders.push((id, path.clone()));
+        Ok(Some(path))
+    }
+
+    /// Notes the files in an item with metadata of the Mac that can be ordinary files.
+    /// `parent` is the new folder that would contain the item.
+    fn note_hidden(&mut self, id: EntryId, parent: &Path) {
+        let mut rest = vec![(id, Vec::new())];
+        while let Some((id, folders)) = rest.pop() {
+            let entry = self.archive.entry(id);
+            if entry.is_metadata_folder {
+                let folders = [folders, vec![id]].concat();
+                rest.extend(entry.children.iter().map(|id| (*id, folders.clone())));
+            } else if entry.can_be_ordinary() {
+                let suspect = Suspect {
+                    parent: parent.to_owned(),
+                    folders,
+                    owner: None,
+                };
+                self.suspects.insert(id, suspect);
+            }
+        }
+    }
+
+    /// Creates the missing folders for an ordinary file, and returns its new path. Returns
+    /// `None` if the disk cannot store the name of a folder.
+    fn suspect_path(&mut self, id: EntryId, suspect: Suspect) -> Result<Option<PathBuf>, Error> {
+        let mut parent = suspect.parent;
+        for folder in suspect.folders {
+            let path = match self.suspect_folders.get(&folder) {
+                Some(path) => path.clone(),
+                None => {
+                    let path = self.create_folder(folder, &parent)?;
+                    self.suspect_folders.insert(folder, path.clone());
+                    path
+                }
+            };
+            match path {
+                Some(path) => parent = path,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(parent.join(&self.archive.entry(id).name)))
     }
 
     fn refuse(&mut self, id: EntryId, reason: Refusal) {
@@ -604,7 +798,14 @@ impl<'a> StagingWriter<'a> {
         let archive = self.archive;
         let links = self.symlinks.iter().map(|(id, _)| *id);
         let unknown_links = links.filter(|id| archive.entry(*id).link_target.is_none());
-        let ids: Vec<EntryId> = self.targets.keys().copied().chain(unknown_links).collect();
+        let mut ids: HashSet<EntryId> = self.targets.keys().copied().chain(unknown_links).collect();
+        let metadata = self.wanted_metadata(&ids);
+        ids.extend(metadata.keys());
+        for (id, suspect) in &mut self.suspects {
+            suspect.owner = metadata.get(id).copied();
+        }
+        // The content can be a file of the user, so it is also a reason to ask for a password.
+        ids.extend(self.suspects.keys());
         let by_record: HashMap<usize, EntryId> = ids
             .iter()
             .filter_map(|id| Some((archive.entry(*id).record?, *id)))
@@ -626,9 +827,19 @@ impl<'a> StagingWriter<'a> {
             &mut |record, data| {
                 let id = by_record[&record];
                 meter.start_item(|| archive.entry_path(id))?;
-                match self.targets.remove(&id) {
-                    Some(paths) => self.write_file(id, paths, data, &mut buffer, &mut meter),
-                    None => read_target(data, control).map(|target| {
+                match (self.suspects.remove(&id), self.targets.remove(&id)) {
+                    (Some(suspect), paths) => {
+                        let paths = paths.unwrap_or_default();
+                        self.write_suspect(id, suspect, paths, data, &mut buffer, &mut meter)
+                    }
+                    (None, Some(paths)) => {
+                        self.write_file(id, paths, data, &mut buffer, &mut meter)
+                    }
+                    (None, None) if metadata.contains_key(&id) => {
+                        let owner = metadata.get(&id).copied();
+                        self.write_metadata(id, owner, data, &mut buffer, &mut meter)
+                    }
+                    (None, None) => read_target(data, control).map(|target| {
                         link_targets.insert(id, target);
                     }),
                 }
@@ -643,6 +854,179 @@ impl<'a> StagingWriter<'a> {
         Ok(())
     }
 
+    /// Returns the items with metadata for the new items. `ids` contains the other items
+    /// that the extraction reads.
+    fn wanted_metadata(&self, ids: &HashSet<EntryId>) -> HashMap<EntryId, EntryId> {
+        let archive = self.archive;
+        // The metadata alone is no reason to ask for a password.
+        let has_password =
+            self.options.password.is_some() || ids.iter().any(|id| archive.entry(*id).is_encrypted);
+        let folders = self.folders.iter().map(|(id, _)| *id);
+        let files = self.targets.values().flatten().map(|(id, _)| *id);
+        let owners: HashSet<EntryId> = folders.chain(files).collect();
+        let metadata = self.metadata.owners.iter();
+        metadata
+            .filter(|(id, owner)| {
+                owners.contains(owner)
+                    && !ids.contains(id)
+                    && (has_password || !archive.entry(**id).is_encrypted)
+            })
+            .map(|(id, owner)| (*id, *owner))
+            .collect()
+    }
+
+    /// Reads the start of a file with the name of metadata. An ordinary file becomes a new
+    /// item. `paths` contains the new paths of its hard links, which are items in any case.
+    fn write_suspect(
+        &mut self,
+        id: EntryId,
+        suspect: Suspect,
+        mut paths: Vec<(EntryId, PathBuf)>,
+        data: &mut Data<'_>,
+        buffer: &mut [u8],
+        meter: &mut Meter,
+    ) -> Result<(), Error> {
+        let start = match Start::read(data) {
+            Ok(start) => start,
+            Err(error @ (Error::Damaged { .. } | Error::Unsupported(_))) if paths.is_empty() => {
+                log::warn!("cannot read a file with the name of metadata: {error}");
+                self.refuse(id, Refusal::Unidentified);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut data = start.followed_by(data);
+        if start.is_apple_double() && paths.is_empty() {
+            return self.write_metadata(id, suspect.owner, &mut data, buffer, meter);
+        }
+        if !start.is_apple_double() {
+            let name = Path::new(&self.archive.entry(id).name);
+            if let Some(reason) = self.archive.entry(id).refusal {
+                self.refuse(id, reason);
+            } else if self.quarantine.is_some() && self.is_reserved(name)? {
+                self.refuse(id, Refusal::ReservedName);
+            } else if let Some(path) = self.suspect_path(id, suspect)? {
+                paths.push((id, path));
+                self.ordinary.insert(id);
+            }
+        }
+        self.write_file(id, paths, &mut data, buffer, meter)
+    }
+
+    /// Returns whether the volume uses the name of a new file for the attributes of another
+    /// item. A file with such a name cannot have attributes.
+    fn is_reserved(&mut self, path: &Path) -> Result<bool, Error> {
+        if companion_owner(path).is_none() {
+            return Ok(false);
+        }
+        let has_companions = match self.has_companions {
+            Some(known) => known,
+            None => has_companions(&self.staging)?,
+        };
+        self.has_companions = Some(has_companions);
+        Ok(has_companions)
+    }
+
+    /// Notes a finished file.
+    fn add_file(&mut self, id: EntryId, path: PathBuf) {
+        if self.ordinary.contains(&id) {
+            self.hidden_files.push(path.clone());
+        }
+        self.metadata.paths.push((id, path));
+        self.files += 1;
+    }
+
+    /// Writes metadata into its own file. Only notes an item with another content, and ignores
+    /// metadata without an owner. A damage of the metadata does not end the extraction.
+    fn write_metadata(
+        &mut self,
+        id: EntryId,
+        owner: Option<EntryId>,
+        data: &mut Data<'_>,
+        buffer: &mut [u8],
+        meter: &mut Meter,
+    ) -> Result<(), Error> {
+        let path = self
+            .metadata
+            .folder
+            .join(self.metadata.files.len().to_string());
+        let mut file = owner
+            .map(|_| File::create(&path))
+            .transpose()
+            .map_err(Error::file(&path))?;
+        let mut start = Start::default();
+        let mut is_damaged = false;
+        loop {
+            let count = match data(buffer) {
+                Ok(count) => count,
+                Err(error @ (Error::Damaged { .. } | Error::Unsupported(_))) => {
+                    log::warn!("cannot read the metadata of an item: {error}");
+                    is_damaged = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
+            if count == 0 {
+                break;
+            }
+            meter.advance(count)?;
+            let Some(file) = &mut file else {
+                continue;
+            };
+            start.push(&buffer[..count]);
+            self.metadata.bytes += count as u64;
+            self.limit
+                .check(self.bytes.saturating_add(self.metadata.bytes))?;
+            file.write_all(&buffer[..count])
+                .map_err(Error::file(&path))?;
+        }
+        if let Some(owner) = owner {
+            if is_damaged || start.is_apple_double() {
+                self.metadata.files.insert(owner, path);
+            } else {
+                self.left_out_files.push(self.archive.entry_path(id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the extended attributes of the new files and folders. This step comes before
+    /// the times and the permissions of the folders.
+    fn restore_attributes(&mut self, control: &Control) -> Result<(), Error> {
+        let Some(functions) = self.options.mac_metadata else {
+            return Ok(());
+        };
+        let mut paths = self.folders.clone();
+        paths.append(&mut self.metadata.paths);
+        paths.retain(|(id, _)| self.metadata.files.contains_key(id));
+        for (id, path) in paths {
+            control.check()?;
+            let source = &self.metadata.files[&id];
+            match (functions.unpack_attributes)(source, &path) {
+                Ok(has_list) => {
+                    if has_list && self.options.restores_access_lists && self.quarantine.is_none() {
+                        self.metadata
+                            .access_lists
+                            .push((path.clone(), source.clone()));
+                    }
+                }
+                Err(error) => {
+                    log::warn!("{} has no metadata: {error}", path.display());
+                    self.metadata.failures.push(path.clone());
+                }
+            }
+            if self.archive.entry(id).kind != EntryKind::Folder {
+                // The new attributes change the time.
+                File::open(&path)
+                    .and_then(|file| {
+                        self.set_attributes(&file, id, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
+                    })
+                    .map_err(Error::file(&path))?;
+            }
+        }
+        Ok(())
+    }
+
     fn write_file(
         &mut self,
         id: EntryId,
@@ -651,50 +1035,125 @@ impl<'a> StagingWriter<'a> {
         buffer: &mut [u8],
         meter: &mut Meter,
     ) -> Result<(), Error> {
-        let mut written: Option<PathBuf> = None;
+        let (mut free, mut reserved) = (Vec::new(), Vec::new());
         for (link, path) in paths {
+            if !self.is_reserved(&path)? {
+                free.push((link, path));
+            } else if self.quarantine.is_some() {
+                self.refuse(link, Refusal::ReservedName);
+            } else {
+                reserved.push((link, path));
+            }
+        }
+        // macOS reads the attributes of the other item from a file with metadata, so only an
+        // ordinary file needs a check.
+        let start = if reserved.is_empty() {
+            Start::default()
+        } else {
+            Start::read(data)?
+        };
+        let mut data = start.followed_by(data);
+        if start.is_apple_double() {
+            free.append(&mut reserved);
+        }
+        let mut written = None;
+        for (link, path) in free {
             if let Some(original) = &written {
                 let created = create_unique(&path, false, |path| fs::hard_link(original, path));
                 if !created.as_ref().is_err_and(is_unsupported) {
-                    if self.accept(link, &path, created)?.is_some() {
-                        self.files += 1;
+                    if let Some(((), path)) = self.accept(link, &path, created)? {
+                        self.add_file(link, path);
                     }
                     continue;
                 }
             }
-            let created = create_unique(&path, false, |path| {
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(OWNER_FILE_MODE)
-                    .open(path)
-            });
+            let created = create_unique(&path, false, create_file);
             let Some((file, path)) = self.accept(link, &path, created)? else {
                 continue;
             };
-            if let Some(original) = &written {
-                // The volume supports no hard links, so each name gets its own copy.
-                let mut source = File::open(original).map_err(Error::file(original))?;
-                let mut copy = |buffer: &mut [u8]| {
-                    // The meter counts the data in the archive only once.
-                    meter.advance(0)?;
-                    source.read(buffer).map_err(Error::file(original))
-                };
-                self.write_data(&file, &path, &mut copy, buffer)?;
-            } else {
-                let mut data = |buffer: &mut [u8]| {
-                    let count = data(buffer)?;
-                    meter.advance(count)?;
-                    Ok(count)
-                };
-                self.write_data(&file, &path, &mut data, buffer)?;
-                written = Some(path.clone());
-            }
+            self.write_content(&file, &path, written.as_deref(), &mut data, buffer, meter)?;
             self.set_attributes(&file, id, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
                 .map_err(Error::file(&path))?;
-            self.files += 1;
+            written.get_or_insert_with(|| path.clone());
+            self.add_file(link, path);
+        }
+        for (link, target) in reserved {
+            let folder = self.staging.join(POSTPONED_FOLDER);
+            fs::create_dir_all(&folder).map_err(Error::file(&folder))?;
+            // macOS creates no file with attributes for a file with a reserved name.
+            let source = folder.join(format!("{}{}", mac_metadata::PREFIX, self.postponed.len()));
+            let file = create_file(&source).map_err(Error::file(&source))?;
+            let earlier = self.bytes;
+            self.write_content(&file, &source, written.as_deref(), &mut data, buffer, meter)?;
+            self.set_attributes(&file, id, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
+                .map_err(Error::file(&source))?;
+            written.get_or_insert_with(|| source.clone());
+            self.postponed.push(Postponed {
+                id: link,
+                source,
+                target,
+                size: self.bytes - earlier,
+            });
         }
         Ok(())
+    }
+
+    /// Gives the postponed files their names. Refuses a file if the volume needs the name for
+    /// the attributes of another item.
+    fn place_postponed(&mut self, control: &Control) -> Result<(), Error> {
+        for file in std::mem::take(&mut self.postponed) {
+            control.check()?;
+            let Postponed {
+                id,
+                source,
+                target,
+                size,
+            } = file;
+            let owner = companion_owner(&target).unwrap_or_default();
+            // The items without a wrapper get the items in the destination as neighbors.
+            let is_top = !self.is_wrapped && target.parent() == Some(&self.root);
+            let neighbor = self.destination.join(owner.file_name().unwrap_or_default());
+            if exists(&owner) || (is_top && exists(&neighbor)) {
+                self.bytes -= size;
+                self.refuse(id, Refusal::ReservedName);
+                continue;
+            }
+            let created = create_unique(&target, false, |path| rename_new(&source, path));
+            match self.accept(id, &target, created)? {
+                Some(((), path)) => self.add_file(id, path),
+                None => self.bytes -= size,
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the content of a file. `original` is an earlier file with the same content.
+    fn write_content(
+        &mut self,
+        file: &File,
+        path: &Path,
+        original: Option<&Path>,
+        data: &mut Data<'_>,
+        buffer: &mut [u8],
+        meter: &mut Meter,
+    ) -> Result<(), Error> {
+        if let Some(original) = original {
+            // The volume supports no hard links, so each name gets its own copy.
+            let mut source = File::open(original).map_err(Error::file(original))?;
+            let mut copy = |buffer: &mut [u8]| {
+                // The meter counts the data in the archive only once.
+                meter.advance(0)?;
+                source.read(buffer).map_err(Error::file(original))
+            };
+            self.write_data(file, path, &mut copy, buffer)
+        } else {
+            let mut data = |buffer: &mut [u8]| {
+                let count = data(buffer)?;
+                meter.advance(count)?;
+                Ok(count)
+            };
+            self.write_data(file, path, &mut data, buffer)
+        }
     }
 
     fn write_data(
@@ -710,13 +1169,15 @@ impl<'a> StagingWriter<'a> {
                 return Ok(());
             }
             self.bytes += count as u64;
-            self.limit.check(self.bytes)?;
+            self.limit
+                .check(self.bytes.saturating_add(self.metadata.bytes))?;
             file.write_all(&buffer[..count])
                 .map_err(Error::file(path))?;
         }
     }
 
-    /// Creates the links, and removes the ones that lead outside.
+    /// Creates the links, and removes the ones that lead outside. Also gives the postponed files
+    /// their names.
     fn write_links(&mut self, control: &Control) -> Result<(), Error> {
         let mut links = Vec::new();
         for (id, path) in std::mem::take(&mut self.symlinks) {
@@ -738,6 +1199,8 @@ impl<'a> StagingWriter<'a> {
                 links.push((id, path, target));
             }
         }
+        // A link can have the name that a postponed file belongs to, or lead to such a file.
+        self.place_postponed(control)?;
         // The check needs all links, because one link can lead through another.
         let mut dangerous = Vec::new();
         for (id, path, target) in &links {
@@ -816,6 +1279,15 @@ impl<'a> StagingWriter<'a> {
     }
 }
 
+/// Creates a file that only the user can read.
+fn create_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(OWNER_FILE_MODE)
+        .open(path)
+}
+
 /// Reads the target of a link from the data of its record. Returns `None` if the target
 /// is too long.
 fn read_target(data: &mut Data<'_>, control: &Control) -> Result<Option<String>, Error> {
@@ -865,14 +1337,6 @@ fn quarantine(path: &Path) -> Option<Vec<u8>> {
     let length = rustix::fs::getxattr(path, QUARANTINE, &mut value[..]).ok()?;
     value.truncate(length);
     Some(value)
-}
-
-/// Returns whether the volume does not support a function.
-fn is_unsupported(error: &io::Error) -> bool {
-    matches!(
-        Errno::from_io_error(error),
-        Some(Errno::NOTSUP | Errno::OPNOTSUPP)
-    )
 }
 
 fn set_quarantine(file: &File, value: Option<&[u8]>) -> io::Result<()> {
