@@ -51,10 +51,15 @@ const MIN_HEIGHT: f32 = 260.;
 pub struct ExtractView {
     focus: FocusHandle,
     rows: Vec<Row>,
+    /// The number of all rows until now.
+    count: usize,
     _subscriptions: [Subscription; 3],
 }
 
 struct Row {
+    /// Identifies the row after the end of an earlier one. The focus of its buttons must not
+    /// move to the next archive.
+    id: usize,
     path: PathBuf,
     state: State,
 }
@@ -110,6 +115,7 @@ impl ExtractView {
         let mut view = Self {
             focus,
             rows: Vec::new(),
+            count: 0,
             _subscriptions: [
                 windows::follow_appearance(window, cx),
                 windows::follow_text_size(window, cx, |this: &Self, scale| {
@@ -131,9 +137,11 @@ impl ExtractView {
                 .any(|row| row.path == path && !row.state.is_final());
             if !is_known {
                 self.rows.push(Row {
+                    id: self.count,
                     path,
                     state: State::Waiting,
                 });
+                self.count += 1;
             }
         }
         window.resize(window_size(self.rows.len(), text_scale(cx)));
@@ -381,7 +389,7 @@ impl ExtractView {
         let name = format::name(&row.path);
         let theme = cx.theme();
         let stop = |cx: &mut Context<Self>| {
-            icon_button(("stop", position), IconName::X, format!("Stop {name}"))
+            icon_button(("stop", row.id), IconName::X, format!("Stop {name}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.stop(position, window, cx)))
         };
         let (icon, content, action) = match &row.state {
@@ -411,7 +419,7 @@ impl ExtractView {
                     Icon::new(IconName::CircleCheck).text_color(theme.green)
                 };
                 let items = items.clone();
-                let show = icon_button(("show", position), IconName::Folder, "Show in Finder")
+                let show = icon_button(("show", row.id), IconName::Folder, "Show in Finder")
                     .on_click(move |_, _, cx| desktop::get(cx).reveal(&items));
                 (
                     icon.small(),
@@ -434,7 +442,7 @@ impl ExtractView {
             ),
         };
         h_flex()
-            .id(("extraction", position))
+            .id(("extraction", row.id))
             .role(Role::ListItem)
             .aria_label(name)
             .h(scaled(ROW_HEIGHT))
