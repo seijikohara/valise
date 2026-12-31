@@ -289,6 +289,67 @@ pub const OTHER: &[(&str, Draw)] = &[
     ("other-changes-large", |home, appearance| {
         changes(home, large_text(), appearance)?.picture()
     }),
+    ("other-changes-narrow", |home, appearance| {
+        narrow_changes(home, Values::default(), appearance)?.picture()
+    }),
+    ("other-changes-narrow-large", |home, appearance| {
+        narrow_changes(home, large_text(), appearance)?.picture()
+    }),
+    ("other-left-out", |home, appearance| {
+        let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
+        scene.add(vec![demo::trip_files(home)?])?;
+        scene.click("keep-both")?;
+        scene.click("show-left-out")?;
+        scene.picture()
+    }),
+    ("other-left-out-large", |home, appearance| {
+        let mut scene = narrow_changes(home, large_text(), appearance)?;
+        scene.click("show-left-out")?;
+        scene.picture()
+    }),
+    ("other-saved", |home, appearance| {
+        let path = home.join("Downloads/Trip.zip");
+        std::fs::copy(demo::trip(home)?, &path)?;
+        let mut scene = archive(&path, Values::default(), appearance)?;
+        scene.add(vec![demo::trip_files(home)?])?;
+        scene.click("keep-both")?;
+        scene.press("cmd-s")?;
+        scene.picture()
+    }),
+    ("other-replace-folder", |home, appearance| {
+        let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
+        scene.add(vec![demo::trip_files(home)?])?;
+        scene.picture()
+    }),
+    ("other-replace-folder-large", |home, appearance| {
+        let mut scene = narrow(&demo::trip(home)?, large_text(), appearance)?;
+        scene.add(vec![demo::trip_files(home)?])?;
+        scene.picture()
+    }),
+    ("other-hidden-item", |home, appearance| {
+        let path = demo::hidden_item(home)?;
+        let mut scene = archive(&path, Values::default(), appearance)?;
+        scene.press("end cmd-backspace cmd-s")?;
+        scene.picture()
+    }),
+    ("other-hidden-item-large", |home, appearance| {
+        let mut scene = narrow(&demo::hidden_item(home)?, large_text(), appearance)?;
+        scene.press("end cmd-backspace cmd-s")?;
+        scene.picture()
+    }),
+    ("other-unsaved-archive", |home, appearance| {
+        let folder = home.join(format!("Pictures/{appearance:?}"));
+        std::fs::create_dir_all(&folder)?;
+        let values = Values {
+            destination: Destination::Folder,
+            folder: Some(folder),
+            moves_to_trash: true,
+            ..Values::default()
+        };
+        let mut scene = changes(home, values, appearance)?;
+        scene.press("escape cmd-e")?;
+        scene.picture()
+    }),
     ("other-rename", |home, appearance| {
         let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
         scene.press("end f2 / enter")?;
@@ -446,6 +507,40 @@ fn changes(
     scene.add(files)?;
     scene.press("cmd-backspace up f2 cmd-a R o u t e s . g p x enter up")?;
     Ok(scene)
+}
+
+/// Shows many changes in the smallest window.
+fn narrow_changes(
+    home: &Path,
+    values: Values,
+    appearance: WindowAppearance,
+) -> Result<Scene<ArchiveView>> {
+    let mut scene = narrow(&demo::trip(home)?, values, appearance)?;
+    let trip = demo::trip_files(home)?;
+    let photos = trip.join("Photos");
+    let files = vec![
+        demo::notes(home)?,
+        photos.join("Tea house.jpg"),
+        photos.join("Night train.jpg"),
+        photos.join("Arashiyama.jpg"),
+        photos.join("Kinkaku-ji.jpg"),
+        trip,
+    ];
+    scene.press("end")?;
+    scene.add(files)?;
+    scene.press("cmd-backspace up")?;
+    Ok(scene)
+}
+
+/// Opens the smallest window of an archive.
+fn narrow(path: &Path, values: Values, appearance: WindowAppearance) -> Result<Scene<ArchiveView>> {
+    let path = path.to_owned();
+    Scene::open(
+        values,
+        archive::MIN_WINDOW_SIZE,
+        appearance,
+        |window, cx| ArchiveView::new(path, window, cx),
+    )
 }
 
 /// Opens the window of an archive.

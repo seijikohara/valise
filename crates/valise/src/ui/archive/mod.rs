@@ -132,7 +132,10 @@ impl ArchiveView {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let subscriptions = vec![
             windows::follow_appearance(window, cx),
-            cx.observe_global_in::<Settings>(window, |this, _, cx| this.update_rows(cx)),
+            cx.observe_global_in::<Settings>(window, |this, window, cx| {
+                this.update_rows(cx);
+                this.find_left_out(window, cx);
+            }),
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.update_rows(cx),
                 InputEvent::PressEnter { .. } => this.focus_results(window, cx),
@@ -620,7 +623,7 @@ impl ArchiveView {
                     }))
                 })
                 .on_action(cx.listener(|this, _: &SaveChanges, window, cx| {
-                    this.save(Vec::new(), window, cx);
+                    this.ask_to_save(window, cx);
                 }))
                 .on_action(cx.listener(|this, _: &DiscardChanges, window, cx| {
                     this.ask_to_discard(|_, _, _| {}, window, cx);

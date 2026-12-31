@@ -110,7 +110,8 @@ impl ArchiveView {
             .border_color(theme.border)
             .bg(theme.sidebar)
             .child(head)
-            .children(self.render_additions(changes, cx));
+            .children(self.render_additions(changes, cx))
+            .children(self.render_left_out(cx));
         Some(bar.into_any_element())
     }
 

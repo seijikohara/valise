@@ -282,9 +282,11 @@ The menu **Archive** and the menu of an item, which opens with <kbd>Control</kbd
 
 - **Folder for added files:** If you select one folder, the files go into the folder. If you select one file, the files go next to it. Otherwise, the files go to the top of the archive.
 - **Existing names:** If the folder contains the name of an added file, Valise asks. **Keep both** adds a number to the added file, and **Replace** removes the existing item.
+- **Existing folders:** **Replace** removes an existing folder with its whole content, because Valise does not combine two folders. The question shows the number of items in the folder.
 - **Names:** A name cannot contain `/` or `\`. Two items in a folder cannot have names that differ only in the case of the letters.
 - **Files that stay outside:** The options for [excluded files](#compress) in the settings apply to the content of an added folder. They do not apply to the file or the folder that you add.
 - **Unreadable files:** Valise leaves out the content of an added folder that you have no permission to read. If you cannot read the added file or folder itself, Valise does not change the archive, and shows the reason.
+- **List of the omitted items:** The bottom of the window shows how many items stay outside. Click **Show the items** to see their names and the reasons.
 - **Extraction and preview:** Both use the saved content until you save the changes.
 
 ### How Valise saves the changes
@@ -302,12 +304,13 @@ The menu **Archive** and the menu of an item, which opens with <kbd>Control</kbd
 | Format | Data of the other items |
 | --- | --- |
 | ZIP | Stays compressed as before |
-| 7z | Stays compressed as before, except for items that 7z compressed together with a removed item |
+| 7z | Stays compressed as before, except for items that 7z compressed together with a removed item. Valise compresses these items again with LZMA2, also if the archive used another method |
 | tar | Stays as before, with all attributes such as the owner |
 | tar.gz, tar.xz, and tar.zst | Stays as before, with all attributes such as the owner. Valise compresses the whole archive again |
 
 - **Password:** Added files get the password of the archive. Valise asks for the password before it saves an encrypted archive.
 - **Metadata of the Mac:** Added files keep their Finder tags and other attributes only if the archive already contains metadata of the Mac. The metadata of an existing item follows its new name or its removal. A file with a name such as `._a.txt` and other content does not change.
+- **Hidden items:** A ZIP archive can contain several items with the same path. The list shows only the latest one, and a change drops the others. Valise shows their number, and asks before it saves the changes.
 - **Signed packages:** A change breaks the signature of a signed package, such as an `.apk` file.
 
 ### Archives that Valise cannot change

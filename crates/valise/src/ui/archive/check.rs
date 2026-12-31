@@ -185,7 +185,7 @@ fn damage(result: Verification, name: &str) -> Report {
 }
 
 /// Starts an explanation of a decoder with a capital letter.
-fn sentence(text: &str) -> String {
+pub(super) fn sentence(text: &str) -> String {
     let mut characters = text.chars();
     characters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(characters).collect()

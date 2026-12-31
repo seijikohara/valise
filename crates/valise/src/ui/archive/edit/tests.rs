@@ -5,8 +5,9 @@ use std::{fs, path::PathBuf};
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use valise_core::{Archive, CreateFormat, CreateOptions, NameEncoding};
 
+use super::{dropped_question, replacement_text};
 use crate::{
-    settings::Values,
+    settings::{Settings, Values},
     testing::{TestWindow, archive_file, archive_file_with, fixture, folder, open, write},
     ui::archive::{
         ArchiveView,
@@ -144,6 +145,104 @@ fn a_used_name_is_a_question(cx: &mut TestAppContext) {
     let names = paths(&archive);
     assert!(names.contains(&"trip/plan 2.txt".to_owned()), "{names:?}");
     assert_eq!(names.len(), ITEMS.len() + 1);
+}
+
+#[gpui_kit::test]
+fn the_loss_of_a_hidden_item_is_a_question(cx: &mut TestAppContext) {
+    let folder = folder();
+    let items: &[(&str, &[u8])] = &[("a.txt", b"first"), ("b.txt", b"second"), ("c.txt", b"c")];
+    let path = archive_file(folder.path(), "a.zip", items);
+    let mut data = fs::read(&path).unwrap();
+    // The archive contains two items with the same path.
+    for start in 0..data.len() {
+        if data[start..].starts_with(b"b.txt") {
+            data[start] = b'a';
+        }
+    }
+    fs::write(&path, &data).unwrap();
+    let mut window = open_file(path.clone(), cx);
+    assert_eq!(window.rows(), ["a.txt", "c.txt"]);
+    window.press("end cmd-backspace cmd-s");
+    window.click("cancel");
+    assert_eq!(window.change_count(), 1);
+    assert_eq!(fs::read(&path).unwrap(), data);
+    window.press("cmd-s");
+    window.click("confirm");
+    assert_eq!(window.change_count(), 0);
+    assert_eq!(window.rows(), ["a.txt"]);
+    // The saved archive has no hidden item.
+    window.press("home f2");
+    window.input("b.txt");
+    window.press("enter cmd-s");
+    assert!(!window.has_dialog());
+    assert_eq!(window.rows(), ["b.txt*"]);
+}
+
+#[gpui_kit::test]
+fn the_items_outside_of_a_new_folder_have_an_explanation(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    let photos = folder.path().join("new photos");
+    write(&photos.join("c.jpg"), b"c");
+    write(&photos.join(".DS_Store"), b"x");
+    write(&photos.join("raw/._c.jpg"), b"x");
+    let map = folder.path().join("map.pdf");
+    write(&map, b"map");
+    window.add(vec![map]);
+    assert!(!window.has("show-left-out"));
+    window.add(vec![photos]);
+    window.click("show-left-out");
+    assert!(window.has_dialog());
+    window.click("done");
+    // The list follows the changes and the settings.
+    window.click(("discard-addition", 1_usize));
+    assert!(!window.has("show-left-out"));
+    window.click(("discard-addition", 0_usize));
+    window.add(vec![folder.path().join("new photos")]);
+    window.cx.update(|_, cx| {
+        Settings::update(cx, |values| values.omits_mac_files = false);
+    });
+    window.settle();
+    assert!(!window.has("show-left-out"));
+    window.cx.update(|_, cx| {
+        Settings::update(cx, |values| values.omits_mac_files = true);
+    });
+    window.settle();
+    assert!(window.has("show-left-out"));
+    // The message after the end names the items again.
+    window.press("cmd-s");
+    assert_eq!(window.notices(), 1);
+    let names = paths(&open(&folder.path().join("trip.zip")));
+    assert!(names.contains(&"new photos/c.jpg".to_owned()), "{names:?}");
+    assert!(!names.iter().any(|name| name.starts_with("new photos/.")));
+    window.click("show-saved-left-out");
+    assert!(window.has_dialog());
+}
+
+#[test]
+fn the_question_counts_the_content_of_a_replaced_folder() {
+    for count in [1, 2] {
+        assert!(!replacement_text(count, 0).contains("folder"));
+        let text = replacement_text(count, 3);
+        assert!(text.contains("everything in it (3 items)"), "{text}");
+    }
+    let question = dropped_question(2);
+    assert_eq!(question.title, "Save without 2 hidden items?");
+}
+
+#[gpui_kit::test]
+fn a_replaced_folder_loses_its_content(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    let photos = folder.path().join("photos");
+    write(&photos.join("c.jpg"), b"c");
+    window.press("end");
+    window.add(vec![photos]);
+    window.click("replace");
+    window.press("cmd-s");
+    let names = paths(&open(&folder.path().join("trip.zip")));
+    assert_eq!(
+        names,
+        ["trip/.DS_Store", "trip/photos/c.jpg", "trip/plan.txt"]
+    );
 }
 
 #[gpui_kit::test]

@@ -133,6 +133,18 @@ pub fn trip(home: &Path) -> Result<PathBuf> {
     Ok(archive)
 }
 
+/// Creates an archive with two items that have the same path.
+pub fn hidden_item(home: &Path) -> Result<PathBuf> {
+    let archive = home.join("Downloads/Plans.zip");
+    let files = [
+        (b"Plan.txt".to_vec(), b"Monday".to_vec()),
+        (b"Plan.txt".to_vec(), b"Tuesday".to_vec()),
+        (b"Map.pdf".to_vec(), noise(42_000, &mut 3)),
+    ];
+    write(&archive, &zip(&files)?, 2)?;
+    Ok(archive)
+}
+
 /// Creates an archive with a password.
 pub fn encrypted(home: &Path) -> Result<PathBuf> {
     let archive = home.join("Downloads/Tickets.zip");

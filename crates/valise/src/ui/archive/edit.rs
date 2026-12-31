@@ -4,6 +4,7 @@
 //! once. The archive on the disk stays the same until then.
 
 mod bar;
+mod left_out;
 mod rename;
 #[cfg(test)]
 mod tests;
@@ -23,10 +24,10 @@ use gpui_kit::{
 };
 use valise_core::{Archive, Changes, EditOptions, EntryId, Error, ExistingItem, Progress, Saved};
 
+use self::left_out::{LeftOut, add_to_notice, current_exclusions};
 use super::{ArchiveView, Kept, State};
 use crate::{
     desktop, format,
-    model::compression::exclusions,
     settings::Settings,
     ui::{
         dialogs::{Question, ask, ask_to_delete, dialog_width, fixed, ignore_held_keys, paragraph},
@@ -52,6 +53,7 @@ pub(super) struct Edit {
     /// Whether the user selects files.
     selects_files: bool,
     saving: Option<(Work, Progress)>,
+    left_out: LeftOut,
     /// The position in the list of the new files.
     scroll: UniformListScrollHandle,
 }
@@ -72,6 +74,7 @@ impl Edit {
     fn clear(&mut self) {
         self.changes = None;
         self.mark = None;
+        self.left_out = LeftOut::default();
     }
 }
 
@@ -114,6 +117,7 @@ impl ArchiveView {
                 self.edit.mark = Some(mark_unsaved(&path, count, window, cx));
             }
         }
+        self.find_left_out(window, cx);
         cx.notify();
         Some(result)
     }
@@ -160,43 +164,39 @@ impl ArchiveView {
     /// Adds files and folders. Names that exist in the folder are a question.
     pub fn add_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.target_folder();
-        let conflicts = self.change(window, cx, |changes| {
+        let result = self.change(window, cx, |changes| {
             let conflicts = changes.conflicts(&paths, folder);
             if conflicts.is_empty() {
                 changes.add(&paths, folder, false);
             }
-            conflicts
+            (conflicts, changes.replaced_content(&paths, folder))
         });
-        let conflicts: Vec<PathBuf> = conflicts.into_iter().flatten().map(Into::into).collect();
-        if !conflicts.is_empty() {
-            self.ask_about_names(&conflicts, paths, folder, window, cx);
-        }
+        let Some((conflicts, content)) = result.filter(|(names, _)| !names.is_empty()) else {
+            return;
+        };
+        let conflicts: Vec<PathBuf> = conflicts.into_iter().map(Into::into).collect();
+        self.ask_about_names(&conflicts, content, paths, folder, window, cx);
     }
 
-    /// Asks whether new files replace the items with the same names.
+    /// Asks whether new files replace the items with the same names. `content` is the number
+    /// of items inside the existing folders.
     fn ask_about_names(
         &self,
         conflicts: &[PathBuf],
+        content: usize,
         paths: Vec<PathBuf>,
         folder: Option<EntryId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (title, text) = match conflicts {
-            [path] => (
-                format!("The archive contains “{}”", format::name(path)),
-                "Valise can add a number to the new item, or replace the existing one. The archive \
-                 stays the same until you save the changes.",
-            ),
-            paths => (
-                format!(
-                    "The archive contains {} with the same names",
-                    format::count(paths.len(), "item")
-                ),
-                "Valise can add a number to the new items, or replace the existing ones. The \
-                 archive stays the same until you save the changes.",
+        let title = match conflicts {
+            [path] => format!("The archive contains “{}”", format::name(path)),
+            paths => format!(
+                "The archive contains {} with the same names",
+                format::count(paths.len(), "item")
             ),
         };
+        let text = replacement_text(conflicts.len(), content);
         let names = names(conflicts);
         let view = cx.entity();
         let generation = self.generation;
@@ -230,7 +230,7 @@ impl ArchiveView {
                 .child(
                     v_flex()
                         .gap_2()
-                        .child(paragraph(text))
+                        .child(paragraph(text.clone()))
                         .children((names.len() > 1).then(|| list(&names))),
                 )
                 .on_ok(move |_, window, cx| {
@@ -320,6 +320,21 @@ impl ArchiveView {
         self.edit.changes.is_some() && !self.is_busy() && !self.is_dropping()
     }
 
+    /// Saves the changes. The loss of items that the list does not show is a question.
+    pub(super) fn ask_to_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changes = self.edit.changes.as_ref().filter(|_| self.can_save());
+        let dropped = changes.map_or(0, Changes::dropped_items);
+        if dropped == 0 {
+            self.save(Vec::new(), window, cx);
+            return;
+        }
+        let view = cx.entity();
+        let confirm = move |window: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| this.save(Vec::new(), window, cx));
+        };
+        ask(dropped_question(dropped), window, cx, confirm, |_, _| {});
+    }
+
     /// Writes the archive with all changes. `may_delete` contains the files that the user
     /// lets Valise delete.
     pub(super) fn save(
@@ -340,7 +355,7 @@ impl ArchiveView {
         let options = EditOptions {
             password: self.password.clone(),
             level: settings.level,
-            exclusions: exclusions(settings.omits_mac_files, settings.omits_developer_files),
+            exclusions: current_exclusions(cx),
             // New files are like the files of the archive.
             mac_metadata: has_metadata(changes.archive()).then_some(desktop::MAC_METADATA),
             access_lists: Some(desktop::ACCESS_LISTS),
@@ -376,14 +391,14 @@ impl ArchiveView {
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok(_) => {
+            Ok(Saved { left_out }) => {
                 let count = self.edit.count();
                 self.show_saved(window, cx);
                 let notice = Notification::new()
                     .id::<EditNotice>()
                     .with_type(NotificationType::Success)
                     .title(format!("Saved {}", format::count(count, "change")));
-                window.push_notification(notice, cx);
+                window.push_notification(add_to_notice(notice, left_out), cx);
             }
             Err(Error::Canceled) => {}
             Err(Error::PasswordRequired | Error::WrongPassword) => {
@@ -439,6 +454,50 @@ impl ArchiveView {
             fraction: None,
             _work: work,
         };
+    }
+}
+
+/// Describes the choices for existing names, and what a replacement removes. `content` is the
+/// number of items inside the existing folders.
+fn replacement_text(count: usize, content: usize) -> String {
+    let choices = match count {
+        1 => "Valise can add a number to the new item, or replace the existing one.",
+        _ => "Valise can add a number to the new items, or replace the existing ones.",
+    };
+    let effect = match content {
+        0 => String::new(),
+        content => format!(
+            " A replaced folder leaves the archive with everything in it ({}), including files \
+             that the new folder does not contain.",
+            format::count(content, "item")
+        ),
+    };
+    format!("{choices}{effect} The archive stays the same until you save the changes.")
+}
+
+/// Asks about earlier items with the path of a later one.
+fn dropped_question(count: usize) -> Question {
+    let items = format::count(count, "hidden item");
+    let (text, button) = match count {
+        1 => (
+            "The archive contains an earlier item with the same path as a later item. The list \
+             shows only the later item, and the saved archive contains only the later item."
+                .to_owned(),
+            "Save without it",
+        ),
+        count => (
+            format!(
+                "The archive contains {} with the same paths as later items. The list shows only \
+                 the later items, and the saved archive contains only the later items.",
+                format::count(count, "earlier item")
+            ),
+            "Save without them",
+        ),
+    };
+    Question {
+        title: format!("Save without {items}?").into(),
+        text: text.into(),
+        button: button.into(),
     }
 }
 
