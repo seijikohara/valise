@@ -51,7 +51,7 @@ const MIN_HEIGHT: f32 = 260.;
 pub struct ExtractView {
     focus: FocusHandle,
     rows: Vec<Row>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 struct Row {
@@ -115,6 +115,7 @@ impl ExtractView {
                 windows::follow_text_size(window, cx, |this: &Self, scale| {
                     window_size(this.rows.len(), scale)
                 }),
+                chrome::keep_focus(window, cx, |this| &this.focus),
             ],
         };
         view.add(paths, window, cx);

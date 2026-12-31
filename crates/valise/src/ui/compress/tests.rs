@@ -53,6 +53,9 @@ fn return_creates_the_archive(cx: &mut TestAppContext) {
     assert_eq!(files(&path), ["trip/.git/HEAD", "trip/plan.txt"]);
     window.click("show-in-finder");
     assert_eq!(*window.desktop.revealed.borrow(), [path]);
+    // The field with the focus is gone, but the keys of the window still work.
+    window.press("cmd-,");
+    assert!(window.has_dialog());
 }
 
 #[gpui_kit::test]

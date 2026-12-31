@@ -179,6 +179,31 @@ fn the_loss_of_a_hidden_item_is_a_question(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_list_gets_the_focus_of_a_button_that_disappears(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    let map = folder.path().join("map.pdf");
+    write(&map, b"map");
+    window.add(vec![map]);
+    window.tab_to("Do not add “map.pdf”");
+    window.press("enter");
+    assert_eq!(window.change_count(), 0);
+    window.press("end");
+    assert_eq!(window.rows(), ["trip", "photos", "plan.txt*"]);
+    // A dialog gives the focus back to the button that opened it. The button is gone too.
+    window.press("cmd-backspace");
+    window.tab_to("Discard");
+    window.press("enter");
+    window.click("confirm");
+    assert_eq!(window.change_count(), 0);
+    window
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    window.press("home");
+    assert_eq!(window.rows(), ["trip*", "photos", "plan.txt"]);
+}
+
+#[gpui_kit::test]
 fn the_items_outside_of_a_new_folder_have_an_explanation(cx: &mut TestAppContext) {
     let (folder, mut window) = open_items(cx);
     let photos = folder.path().join("new photos");

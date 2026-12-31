@@ -7,7 +7,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Pixels, Render, Role, Size, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         empty::{Empty, EmptyContent, EmptyHeader, EmptyMedia},
         h_flex, v_flex,
@@ -56,7 +56,7 @@ pub struct StartView {
     focus: FocusHandle,
     /// The archives that do not exist any more.
     missing: HashSet<PathBuf>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl StartView {
@@ -86,6 +86,7 @@ impl StartView {
                 windows::follow_appearance(window, cx),
                 cx.observe_global::<Settings>(|_, cx| cx.notify()),
                 windows::follow_text_size(window, cx, |_, scale| window_size(scale)),
+                chrome::keep_focus(window, cx, |this| &this.focus),
             ],
         }
     }
@@ -189,43 +190,75 @@ fn render_case(cx: &App) -> impl IntoElement + use<> {
 
 fn recent_archive(index: usize, path: PathBuf, cx: &App) -> AnyElement {
     let name = format::name(&path);
-    let theme = cx.theme();
-    h_flex()
-        .id(("recent", index))
-        .group("recent")
-        .role(Role::ListItem)
-        .aria_label(format!("Open {name}"))
-        .h_7()
-        .px_2()
+    let location = caption(format::location(&path), cx);
+    let forget = icon_button(
+        ("forget", index),
+        IconName::X,
+        format!("Remove “{name}” from the list"),
+    )
+    .on_click({
+        let path = path.clone();
+        move |_, _, cx| Settings::update(cx, |values| values.forget(&path))
+    });
+    let content = h_flex()
+        .size_full()
         .gap_2()
-        .rounded(theme.radius)
         .text_size(BODY)
-        .hover(|this| this.bg(theme.sidebar_accent))
         .child(quiet_icon(IconName::FileArchive, cx))
-        .child(div().flex_none().max_w_64().truncate().child(name))
-        .child(
-            caption(format::location(&path), cx)
-                .flex_1()
-                .min_w_0()
-                .truncate(),
-        )
-        .child(
-            div()
-                .invisible()
-                .group_hover("recent", |this| this.visible())
-                .child(
-                    icon_button(("forget", index), IconName::X, "Remove from the list")
-                        .xsmall()
-                        .icon(Icon::new(IconName::X))
-                        .on_click({
-                            let path = path.clone();
-                            move |_, _, cx| {
-                                cx.stop_propagation();
-                                Settings::update(cx, |values| values.forget(&path));
-                            }
-                        }),
-                ),
-        )
-        .on_click(move |_, _, cx| windows::open(path.clone(), cx))
+        .child(div().flex_none().max_w_64().truncate().child(name.clone()))
+        .child(location.flex_1().min_w_0().truncate());
+    let open = Button::new(("recent", index))
+        .ghost()
+        .small()
+        .flex_1()
+        .min_w_0()
+        .accessibility_label(format!("Open {name}"))
+        .child(content)
+        .on_click(move |_, _, cx| windows::open(path.clone(), cx));
+    h_flex()
+        .id(("recent-row", index))
+        .role(Role::ListItem)
+        .aria_label(name)
+        .h_7()
+        .gap_1()
+        .child(open)
+        .child(forget)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+    use crate::{
+        settings::Values,
+        testing::{TestWindow, archive_file, folder},
+    };
+
+    #[gpui_kit::test]
+    fn the_keys_open_and_remove_a_recent_archive(cx: &mut TestAppContext) {
+        let folder = folder();
+        let recent =
+            ["a.zip", "b.zip"].map(|name| archive_file(folder.path(), name, &[("x", b"x")]));
+        let values = Values {
+            recent: recent.to_vec(),
+            ..Values::default()
+        };
+        let mut window = TestWindow::open(values, cx, StartView::new);
+        assert_eq!(window.accessible_names("ListItem"), ["a.zip", "b.zip"]);
+        window.tab_to("Open a.zip");
+        window.press("enter");
+        assert_eq!(window.cx.update(|_, cx| cx.windows().len()), 2);
+        window.tab_to("Remove “a.zip” from the list");
+        // The next row gets the focus.
+        for rest in [1, 0] {
+            window.press("enter");
+            let recent = window.read(|_, cx| Settings::get(cx).recent.clone());
+            assert_eq!(recent.len(), rest);
+        }
+        // No row has the focus any more, but the keys of the window still work.
+        window.press("cmd-,");
+        assert!(window.has_dialog());
+    }
 }

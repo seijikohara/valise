@@ -114,6 +114,7 @@ impl CompressView {
         });
         let mut subscriptions = vec![
             windows::follow_appearance(window, cx),
+            chrome::keep_focus(window, cx, |this| &this.focus),
             cx.subscribe_in(&inputs.split, window, |this, _, event, window, cx| {
                 let SelectEvent::Confirm(label) = event;
                 let split = Split::ALL

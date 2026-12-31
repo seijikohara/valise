@@ -1,8 +1,10 @@
 //! The parts that all windows have in common.
 
+use std::time::Duration;
+
 use gpui_kit::{
-    App, Div, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Stateful, Styled as _,
+    App, Context, Div, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Stateful, Styled as _, Subscription, Window,
     component::{ActiveTheme as _, StyledExt as _, TitleBar, v_flex},
     div,
 };
@@ -18,6 +20,9 @@ use crate::{
 };
 
 const DROP_GROUP: &str = "window";
+/// The time after which a closed dialog has returned the focus. The library needs
+/// 250 milliseconds.
+const DIALOG_EXIT: Duration = Duration::from_millis(300);
 
 /// Returns the area of a window with the commands that work in every window.
 pub fn frame(focus: &FocusHandle, cx: &App) -> Stateful<Div> {
@@ -44,6 +49,34 @@ pub fn frame(focus: &FocusHandle, cx: &App) -> Stateful<Div> {
         })
         .on_action(|_: &Minimize, window, _| window.minimize_window())
         .on_action(|_: &Zoom, window, _| window.zoom_window())
+}
+
+/// Moves the focus to `target` after the element with the focus disappeared. The keys of
+/// a window work only while one of its elements has the focus.
+pub fn keep_focus<V: 'static>(
+    window: &mut Window,
+    cx: &mut Context<V>,
+    target: fn(&V) -> &FocusHandle,
+) -> Subscription {
+    cx.on_focus_lost(window, move |this, window, cx| {
+        if window.focused(cx).is_some() {
+            target(this).focus(window, cx);
+            return;
+        }
+        // A dialog that closes returns the focus itself. The button that opened the
+        // dialog can be gone.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(DIALOG_EXIT).await;
+            // The window can be closed.
+            let _ = this.update_in(cx, |this, window, cx| {
+                let focused = window.focused(cx);
+                if !focused.is_some_and(|focused| focused.is_rendered(window)) {
+                    target(this).focus(window, cx);
+                }
+            });
+        })
+        .detach();
+    })
 }
 
 /// Returns the title bar without content.

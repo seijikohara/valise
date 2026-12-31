@@ -224,10 +224,26 @@ impl<V: Render> TestWindow<V> {
 
     /// Returns the role of the element with the focus, as VoiceOver reads it.
     pub fn focused_role(&mut self) -> Option<String> {
+        self.focused("role")
+    }
+
+    fn focused(&mut self, property: &str) -> Option<String> {
         let tree = self.accessibility_tree();
         let focus = tree["gpui_focus"].as_str()?;
-        let role = tree["nodes"][focus]["aria"]["role"].as_str();
-        role.map(ToOwned::to_owned)
+        let value = tree["nodes"][focus]["aria"][property].as_str();
+        value.map(ToOwned::to_owned)
+    }
+
+    /// Moves the focus with the key Tab to the element with a name.
+    pub fn tab_to(&mut self, name: &str) {
+        const MAX_STEPS: usize = 40;
+        for _ in 0..MAX_STEPS {
+            self.press("tab");
+            if self.focused("label").as_deref() == Some(name) {
+                return;
+            }
+        }
+        panic!("the key Tab does not reach “{name}”");
     }
 
     pub fn read<T>(&self, read: impl FnOnce(&V, &App) -> T) -> T {
