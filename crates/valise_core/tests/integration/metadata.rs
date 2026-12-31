@@ -10,8 +10,8 @@ use std::{
 use rustix::fs::{XattrFlags, getxattr, setxattr};
 use tempfile::TempDir;
 use valise_core::{
-    Control, CreateFormat, CreateOptions, Error, ExtractOptions, Extraction, MacMetadata,
-    Selection, create,
+    Changes, Control, CreateFormat, CreateOptions, EditOptions, Error, ExtractOptions, Extraction,
+    MacMetadata, Selection, create,
 };
 
 use crate::common::{MODIFIED, folder, open, paths, replace, tree, write, zip};
@@ -321,4 +321,42 @@ fn visible_metadata_stays_an_item() {
     let root = out.join("a/旅行");
     assert!(root.join("._が.txt").is_file());
     assert_eq!(get(&root.join("が.txt"), TAG), None);
+}
+
+#[test]
+fn a_new_item_of_an_existing_archive_keeps_its_metadata() {
+    for name in ["a.zip", "a.7z", "a.tar.gz"] {
+        let sample = Sample::new();
+        let formats = CreateFormat::ALL.into_iter();
+        let format = formats
+            .rev()
+            .find(|format| name.ends_with(format.extension()));
+        let options = CreateOptions {
+            format: format.unwrap(),
+            ..CreateOptions::default()
+        };
+        let path = sample.create(name, &options);
+        write(&sample.path().join("new"), "new");
+        set(&sample.path().join("new"), TAG, "Green");
+        let archive = open(&path);
+        let mut changes = Changes::new(archive.clone()).unwrap();
+        changes.add(
+            &[sample.path().join("new")],
+            Some(archive.roots()[0]),
+            false,
+        );
+        let options = EditOptions {
+            mac_metadata: Some(functions()),
+            trash: Some(crate::common::trash(sample.path()).0),
+            ..EditOptions::default()
+        };
+        changes.save(&options, &Control::default()).unwrap();
+        let expected = match name {
+            "a.tar.gz" => "旅行/._new",
+            _ => "__MACOSX/旅行/._new",
+        };
+        let paths = paths(&open(&path));
+        assert!(paths.contains(&expected.to_owned()), "{paths:?}");
+        assert!(paths.contains(&"旅行/new".to_owned()), "{paths:?}");
+    }
 }

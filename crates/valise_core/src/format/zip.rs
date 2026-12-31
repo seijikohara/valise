@@ -14,8 +14,8 @@ use zip::{
 };
 
 use super::{
-    Data, Decoder, Flow, LONGEST_TEXT, Listing, RecordList, Request, TYPE_FILE, TYPE_FOLDER,
-    TYPE_MASK, TYPE_SYMLINK, Wanted, permissions, windows_time,
+    Container, Data, Decoder, Flow, LONGEST_TEXT, Listing, RecordList, Request, TYPE_FILE,
+    TYPE_FOLDER, TYPE_MASK, TYPE_SYMLINK, Wanted, permissions, windows_time,
     zip_volumes::{JoinedDirectory, extra_fields, read_u16, read_u32, read_u64},
 };
 use crate::{
@@ -47,7 +47,7 @@ const FIELD_NTFS: u16 = 0x000a;
 const FIELD_TIME: u16 = 0x5455;
 const FIELD_UNICODE_PATH: u16 = 0x7075;
 
-type ZipReader = BufReader<Box<dyn Seekable>>;
+pub(crate) type ZipReader = BufReader<Box<dyn Seekable>>;
 
 #[derive(Debug)]
 struct ZipDecoder {
@@ -124,6 +124,7 @@ pub(super) fn list(
         records: list.records,
         format: "ZIP".to_owned(),
         damage: None,
+        container: Container::Zip,
         decoder: Box::new(ZipDecoder {
             metadata,
             joined,
@@ -131,6 +132,15 @@ pub(super) fn list(
             has_strong_encryption,
         }),
     })
+}
+
+/// Opens an archive in one file for a copy of its compressed data.
+pub(crate) fn open_raw(
+    volumes: &Volumes,
+    control: &Control,
+) -> Result<ZipArchive<ZipReader>, Error> {
+    ZipArchive::new(open(volumes.reader(control), None))
+        .map_err(|error| to_error(volumes, control, error))
 }
 
 impl Decoder for ZipDecoder {
@@ -184,7 +194,7 @@ impl Decoder for ZipDecoder {
     }
 }
 
-fn to_error(volumes: &Volumes, control: &Control, error: ZipError) -> Error {
+pub(crate) fn to_error(volumes: &Volumes, control: &Control, error: ZipError) -> Error {
     match error {
         ZipError::Io(error) => volumes.read_error(control, error),
         ZipError::InvalidPassword => Error::WrongPassword,

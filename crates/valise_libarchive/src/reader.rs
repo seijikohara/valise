@@ -221,6 +221,11 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// Returns the current entry. It is valid until the next header.
+    pub(crate) fn entry(&mut self) -> *mut Entry {
+        self.entry
+    }
+
     fn header(&self) -> Header {
         let entry = self.entry;
         // SAFETY: The entry is valid. The returned texts end with a zero byte, and

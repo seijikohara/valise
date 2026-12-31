@@ -6,20 +6,21 @@
 //!   encryption.
 //! - libarchive reads all other formats.
 
-mod library;
+pub(crate) mod library;
 pub(crate) mod seven_zip;
-mod zip;
+pub(crate) mod zip;
 mod zip_volumes;
 
 use std::{
     fmt::Debug,
     io::{self, Read, Seek},
+    sync::Arc,
 };
 
 use jiff::Timestamp;
 
 use crate::{
-    Control, Error,
+    Control, CreateFormat, Error,
     safety::LONGEST_PATH,
     tree::{MAXIMUM_ENTRIES, RawName, Record, RecordKind},
     volumes::{VolumeReader, Volumes},
@@ -145,7 +146,25 @@ pub(crate) struct Listing {
     pub format: String,
     /// The reason why the list is incomplete.
     pub damage: Option<String>,
+    pub container: Container,
     pub decoder: Box<dyn Decoder>,
+}
+
+/// The structure of the file. It tells how to write a changed copy of the archive.
+#[derive(Clone, Debug)]
+pub(crate) enum Container {
+    Zip,
+    SevenZip {
+        archive: Arc<sevenz_rust2::Archive>,
+        /// Whether the list of the content is encrypted.
+        hides_names: bool,
+    },
+    /// A tar archive with the compression of the format, or without a compression.
+    Tar(Option<CreateFormat>),
+    /// A tar archive with a compression that Valise cannot write.
+    OtherTar,
+    /// A format that Valise can only read.
+    ReadOnly,
 }
 
 /// Collects the records of a list, and limits their memory.

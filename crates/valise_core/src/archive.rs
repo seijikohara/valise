@@ -10,8 +10,8 @@ use crate::{
     Control, Entry, EntryId, EntryKind, Error, NameEncoding,
     control::Meter,
     detect_encoding,
-    format::{self, Data, Flow, Listing, Request, Wanted, error_reason},
-    tree::{RawName, Tree},
+    format::{self, Container, Data, Flow, Listing, Request, Wanted, error_reason},
+    tree::{RawName, Record, Tree},
     volumes::{VolumeReader, Volumes},
 };
 
@@ -401,6 +401,25 @@ impl Archive {
             checks_end,
         };
         listing.decoder.visit(request, wanted, each)
+    }
+
+    /// Returns the items as the archive stores them.
+    pub(crate) fn records(&self) -> &[Record] {
+        &self.shared.listing.records
+    }
+
+    /// Returns the item that each record describes.
+    pub(crate) fn owners(&self) -> &[Option<EntryId>] {
+        &self.tree.owners
+    }
+
+    pub(crate) fn container(&self) -> &Container {
+        &self.shared.listing.container
+    }
+
+    /// Returns the encoding that the names of the list have.
+    pub(crate) fn current_encoding(&self) -> NameEncoding {
+        self.encoding
     }
 
     pub(crate) fn volumes(&self) -> &Volumes {

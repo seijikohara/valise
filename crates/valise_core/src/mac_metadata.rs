@@ -18,7 +18,7 @@ use crate::{
 /// The start of the name of an item with metadata.
 const PREFIX: &str = "._";
 /// The folder for these items in a ZIP archive.
-const FOLDER: &str = "__MACOSX";
+pub const FOLDER: &str = "__MACOSX";
 /// The permissions of these items in a new archive.
 const MODE: u16 = 0o644;
 /// The start of a file with the format AppleDouble.
@@ -105,7 +105,7 @@ pub fn add_sources(
 }
 
 /// Returns the path of the item with the metadata of another item.
-fn item_name(name: &str, is_adjacent: bool) -> String {
+pub fn item_name(name: &str, is_adjacent: bool) -> String {
     let (folder, name) = match name.rsplit_once('/') {
         Some((folder, name)) => (format!("{folder}/"), name),
         None => (String::new(), name),

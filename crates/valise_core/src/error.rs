@@ -112,6 +112,32 @@ pub enum Error {
         /// The explanation of the operating system as a sentence.
         reason: String,
     },
+    /// A name for an item of an archive is not possible.
+    #[error(
+        "“{0}” is not a possible name. Enter a name without “/” and “\\” that is not longer than \
+         255 characters"
+    )]
+    InvalidName(String),
+    /// The changes remove all items of an archive.
+    #[error(
+        "The changes remove all items. Keep at least one item, or move the archive to the Trash in \
+         the Finder"
+    )]
+    NothingRemains,
+    /// The check of a changed archive found an error, so the old archive stays.
+    #[error(
+        "Valise did not change the archive. {}",
+        .item.as_ref().map_or_else(
+            || format!("The changed copy is not correct: {reason} Try again"),
+            |item| format!("“{item}” is damaged: {reason} Remove the item, and save again"),
+        )
+    )]
+    NotSaved {
+        /// The path of a damaged item in the archive. `None` means the archive itself.
+        item: Option<String>,
+        /// The explanation of the decoder as a sentence.
+        reason: String,
+    },
     /// The user canceled the operation.
     #[error("The operation was canceled")]
     Canceled,

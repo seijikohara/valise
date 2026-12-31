@@ -5,7 +5,7 @@
 //! This crate contains all `unsafe` code for the library.
 //!
 //! [`Reader`] reads the entries of an archive in their order. [`Writer`] writes a
-//! tar archive. Both use streams of the caller. A stream that reports an error
+//! tar archive, and can copy the entries of a reader. Both use streams of the caller. A stream that reports an error
 //! ends the operation with [`Error::Io`]. [`Decompressor`] reads a compressed
 //! stream without a look at its content.
 //!

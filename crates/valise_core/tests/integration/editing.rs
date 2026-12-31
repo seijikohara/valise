@@ -1,0 +1,790 @@
+//! Changes the content of archives, and reads the results.
+
+use std::{
+    fs,
+    io::Write as _,
+    os::unix::fs::{PermissionsExt as _, symlink},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use tempfile::TempDir;
+use valise_core::{
+    Archive, Changes, Control, CreateFormat, CreateOptions, EditOptions, EntryKind, Error,
+    OpenOptions, Trash, create,
+};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+use crate::common::{
+    MODIFIED, TarRecord, directory, extract, file, find, fixture, folder, hard_link, noise, open,
+    paths, read, read_with, replace, run, tar, trash, tree, write, zip,
+};
+
+const PASSWORD: &str = "パスワード";
+
+/// The archives that Valise can change, with the program that creates them.
+const NAMES: [&str; 6] = [
+    "a.zip",
+    "a.7z",
+    "a.tar",
+    "a.tar.gz",
+    "a.tar.xz",
+    "a.tar.zst",
+];
+
+/// Creates an archive with the folder "docs" and all types of items.
+fn sample(name: &str) -> (TempDir, PathBuf) {
+    let folder = folder();
+    let docs = folder.path().join("docs");
+    write(&docs.join("a.txt"), "first");
+    write(&docs.join("b/large.bin"), noise(100_000));
+    write(&docs.join("b/empty"), "");
+    write(&docs.join("tool"), "#!/bin/sh");
+    fs::set_permissions(docs.join("tool"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("a.txt", docs.join("link")).unwrap();
+    let path = folder.path().join(name);
+    if name == "a.tar" {
+        run(folder.path(), "bsdtar", &["-cf", name, "docs"]);
+    } else {
+        let formats = CreateFormat::ALL.into_iter();
+        let format = formats
+            .rev()
+            .find(|format| name.ends_with(format.extension()));
+        let options = CreateOptions {
+            format: format.unwrap(),
+            ..CreateOptions::default()
+        };
+        create(&[docs], &path, &options, &Control::default()).unwrap();
+    }
+    write(&folder.path().join("new/c.txt"), "third");
+    (folder, path)
+}
+
+fn options(folder: &Path) -> EditOptions {
+    EditOptions {
+        trash: Some(trash(folder).0),
+        ..EditOptions::default()
+    }
+}
+
+fn changes(archive: &Archive) -> Changes {
+    Changes::new(archive.clone()).unwrap()
+}
+
+fn save(changes: &Changes, options: &EditOptions) -> Result<(), Error> {
+    changes.save(options, &Control::default())
+}
+
+/// Returns the names in a folder, without its folders.
+fn files(folder: &Path) -> Vec<String> {
+    let items = fs::read_dir(folder).unwrap().map(Result::unwrap);
+    let files = items.filter(|item| item.path().is_file());
+    let mut names: Vec<_> = files
+        .map(|item| item.file_name().into_string().unwrap())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+#[test]
+fn all_formats_accept_all_changes() {
+    for name in NAMES {
+        let (folder, path) = sample(name);
+        let before = fs::read(&path).unwrap();
+        let archive = open(&path);
+        let mut changes = changes(&archive);
+        changes.remove(find(&archive, "docs/b/large.bin"));
+        changes
+            .rename(find(&archive, "docs/a.txt"), "一.txt")
+            .unwrap();
+        changes.rename(find(&archive, "docs/b"), "papers").unwrap();
+        let docs = find(&archive, "docs");
+        let new = folder.path().join("new");
+        changes.add(&[new.join("c.txt")], Some(docs), false);
+        changes.add(&[new], None, false);
+        save(&changes, &options(folder.path())).unwrap_or_else(|error| panic!("{name}: {error}"));
+
+        let archive = open(&path);
+        let expected = [
+            "docs",
+            "docs/c.txt",
+            "docs/link",
+            "docs/papers",
+            "docs/papers/empty",
+            "docs/tool",
+            "docs/一.txt",
+            "new",
+            "new/c.txt",
+        ];
+        assert_eq!(paths(&archive), expected, "{name}");
+        assert_eq!(read(&archive, "docs/一.txt"), b"first");
+        assert_eq!(read(&archive, "docs/c.txt"), b"third");
+        let tool = archive.entry(find(&archive, "docs/tool"));
+        assert_eq!(tool.mode, Some(0o755), "{name}");
+        let link = archive.entry(find(&archive, "docs/link"));
+        assert_eq!(link.kind, EntryKind::Symlink, "{name}");
+        // The old archive is in the trash, and no hidden folder remains.
+        assert_eq!(
+            fs::read(folder.path().join("trash").join(name)).unwrap(),
+            before
+        );
+        assert_eq!(files(folder.path()), [name]);
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 4, "{name}");
+        extract(&archive, &folder.path().join("out")).unwrap();
+    }
+}
+
+#[test]
+fn other_programs_read_the_changed_archives() {
+    for name in ["a.zip", "a.7z", "a.tar", "a.tar.gz", "a.tar.xz"] {
+        let (folder, path) = sample(name);
+        let archive = open(&path);
+        let mut changes = changes(&archive);
+        changes
+            .rename(find(&archive, "docs/a.txt"), "z.txt")
+            .unwrap();
+        changes.remove(find(&archive, "docs/tool"));
+        changes.add(&[folder.path().join("new/c.txt")], None, false);
+        save(&changes, &options(folder.path())).unwrap();
+        let list = run(folder.path(), "bsdtar", &["-tf", name]);
+        let mut list: Vec<&str> = list
+            .lines()
+            .map(|line| line.trim_end_matches('/'))
+            .collect();
+        list.sort_unstable();
+        let expected = [
+            "c.txt",
+            "docs",
+            "docs/b",
+            "docs/b/empty",
+            "docs/b/large.bin",
+            "docs/link",
+            "docs/z.txt",
+        ];
+        assert_eq!(list, expected, "{name}");
+    }
+}
+
+#[test]
+fn unchanged_items_of_zip_and_7z_keep_their_compressed_data() {
+    // The file does not fit into the block of the others, and noise is easy to find.
+    let data = noise(4096);
+    for name in ["a.zip", "a.7z"] {
+        let (folder, path) = sample(name);
+        let first = open(&path);
+        let mut added = changes(&first);
+        write(&folder.path().join("noise"), &data);
+        added.add(&[folder.path().join("noise")], None, false);
+        save(&added, &options(folder.path())).unwrap();
+
+        let block = |path: &Path| {
+            let content = fs::read(path).unwrap();
+            let position = content.windows(64).position(|part| part == &data[..64]);
+            content[position.unwrap()..][..data.len()].to_vec()
+        };
+        let before = block(&path);
+        fs::remove_file(folder.path().join("trash").join(name)).unwrap();
+        let second = open(&path);
+        let mut renamed = changes(&second);
+        renamed.rename(find(&second, "noise"), "sound").unwrap();
+        renamed.rename(find(&second, "docs"), "papers").unwrap();
+        save(&renamed, &options(folder.path())).unwrap();
+        assert_eq!(block(&path), before, "{name}");
+        assert_eq!(read(&open(&path), "sound"), data);
+        assert_eq!(read(&open(&path), "papers/a.txt"), b"first");
+    }
+}
+
+/// Creates an archive with a password.
+fn encrypted(format: CreateFormat, encrypts_names: bool) -> (TempDir, PathBuf) {
+    let folder = folder();
+    write(&folder.path().join("docs/a.txt"), "first");
+    write(&folder.path().join("docs/b.txt"), "second");
+    write(&folder.path().join("c.txt"), "third");
+    let path = folder.path().join(format!("a.{}", format.extension()));
+    let options = CreateOptions {
+        format,
+        password: Some(PASSWORD.to_owned()),
+        encrypts_names,
+        ..CreateOptions::default()
+    };
+    let docs = [folder.path().join("docs")];
+    create(&docs, &path, &options, &Control::default()).unwrap();
+    (folder, path)
+}
+
+fn open_with(path: &Path, password: &str) -> Result<Archive, Error> {
+    let options = OpenOptions {
+        password: Some(password.to_owned()),
+        ..OpenOptions::default()
+    };
+    Archive::open(path, &options, &Control::default())
+}
+
+#[test]
+fn an_encrypted_archive_keeps_its_password() {
+    let cases = [
+        (CreateFormat::Zip, false),
+        (CreateFormat::SevenZip, false),
+        (CreateFormat::SevenZip, true),
+    ];
+    for (format, encrypts_names) in cases {
+        let (folder, path) = encrypted(format, encrypts_names);
+        let before = fs::read(&path).unwrap();
+        let archive = open_with(&path, PASSWORD).unwrap();
+        let mut changes = changes(&archive);
+        changes.remove(find(&archive, "docs/b.txt"));
+        changes.rename(find(&archive, "docs"), "papers").unwrap();
+        changes.add(&[folder.path().join("c.txt")], None, false);
+
+        let options = |password: Option<&str>| EditOptions {
+            password: password.map(str::to_owned),
+            ..options(folder.path())
+        };
+        let error = save(&changes, &options(None)).unwrap_err();
+        assert!(matches!(error, Error::PasswordRequired), "{error}");
+        let error = save(&changes, &options(Some("wrong"))).unwrap_err();
+        assert!(matches!(error, Error::WrongPassword), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        save(&changes, &options(Some(PASSWORD))).unwrap();
+        if encrypts_names {
+            let error = Archive::open(&path, &OpenOptions::default(), &Control::default());
+            assert!(matches!(error.unwrap_err(), Error::PasswordRequired));
+        }
+        let archive = open_with(&path, PASSWORD).unwrap();
+        assert_eq!(paths(&archive), ["c.txt", "papers", "papers/a.txt"]);
+        for (path, data) in [("c.txt", "third"), ("papers/a.txt", "first")] {
+            assert!(archive.entry(find(&archive, path)).is_encrypted, "{path}");
+            let content = read_with(&archive, path, Some(PASSWORD)).unwrap();
+            assert_eq!(content, data.as_bytes());
+        }
+        // The list of the ZIP archive is readable, but not its data.
+        let content = fs::read(&path).unwrap();
+        assert!(!content.windows(5).any(|part| part == b"third"));
+    }
+}
+
+#[test]
+fn the_old_encryption_of_zip_stays_readable() {
+    let folder = folder();
+    write(&folder.path().join("a.txt"), "first");
+    write(&folder.path().join("b.txt"), "second");
+    run(
+        folder.path(),
+        "zip",
+        &["-qP", "secret", "a.zip", "a.txt", "b.txt"],
+    );
+    let path = folder.path().join("a.zip");
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    changes.rename(find(&archive, "a.txt"), "c.txt").unwrap();
+    changes.remove(find(&archive, "b.txt"));
+    let options = EditOptions {
+        password: Some("secret".to_owned()),
+        ..options(folder.path())
+    };
+    save(&changes, &options).unwrap();
+    let text = run(
+        folder.path(),
+        "unzip",
+        &["-P", "secret", "-p", "a.zip", "c.txt"],
+    );
+    assert_eq!(text, "first");
+}
+
+#[test]
+fn a_zip_archive_keeps_its_comment_and_the_encoding_of_other_names() {
+    let folder = folder();
+    let path = folder.path().join("a.zip");
+    let mut data = zip(&[("aaaa", b"first"), ("b", b"second")]);
+    // The program of the sender wrote "資料" in Shift JIS.
+    replace(&mut data, b"aaaa", b"\x8e\x91\x97\xbf");
+    let end = data.len() - 2;
+    data[end] = 5;
+    data.extend_from_slice(b"hello");
+    write(&path, &data);
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    changes.rename(find(&archive, "b"), "c").unwrap();
+    save(&changes, &options(folder.path())).unwrap();
+    let data = fs::read(&path).unwrap();
+    assert!(data.ends_with(b"hello"));
+    let name = b"\x8e\x91\x97\xbf";
+    assert_eq!(data.windows(4).filter(|part| part == name).count(), 2);
+}
+
+/// Writes a tar archive, and returns its path.
+fn write_tar(folder: &Path, records: &[TarRecord<'_>]) -> PathBuf {
+    let path = folder.join("a.tar");
+    write(&path, tar(records));
+    path
+}
+
+#[test]
+fn a_hard_link_keeps_the_data_of_a_removed_file() {
+    let folder = folder();
+    let records = [
+        file("a", b"data"),
+        hard_link("b", "a"),
+        hard_link("d/c", "a"),
+        file("z", b"last"),
+    ];
+    let path = write_tar(folder.path(), &records);
+    let archive = open(&path);
+    let mut removed = changes(&archive);
+    removed.remove(find(&archive, "a"));
+    save(&removed, &options(folder.path())).unwrap();
+    let archive = open(&path);
+    assert_eq!(paths(&archive), ["b", "d", "d/c", "z"]);
+    assert_eq!(read(&archive, "b"), b"data");
+    assert_eq!(read(&archive, "d/c"), b"data");
+    let link = archive.entry(find(&archive, "d/c"));
+    assert_eq!(link.link_target.as_deref(), Some("b"));
+
+    fs::remove_file(folder.path().join("trash/a.tar")).unwrap();
+    let mut renamed = changes(&archive);
+    renamed.rename(find(&archive, "b"), "e").unwrap();
+    save(&renamed, &options(folder.path())).unwrap();
+    let archive = open(&path);
+    let link = archive.entry(find(&archive, "d/c"));
+    assert_eq!(link.link_target.as_deref(), Some("e"));
+    assert_eq!(read(&archive, "d/c"), b"data");
+}
+
+#[test]
+fn an_earlier_version_of_a_removed_file_does_not_come_back() {
+    let folder = folder();
+    let records = [
+        directory("d"),
+        file("d/a", b"old"),
+        file("b", b"other"),
+        file("d/a", b"new"),
+    ];
+    let path = write_tar(folder.path(), &records);
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    changes.remove(find(&archive, "d/a"));
+    save(&changes, &options(folder.path())).unwrap();
+    assert_eq!(paths(&open(&path)), ["b", "d"]);
+}
+
+#[test]
+fn a_tar_archive_keeps_the_owner_the_times_and_the_encoding() {
+    let folder = folder();
+    let shift_jis = b"\x8e\x91\x97\xbf";
+    let records = [
+        TarRecord {
+            name: shift_jis,
+            ..file("", b"data")
+        },
+        file("b", b"other"),
+    ];
+    let path = write_tar(folder.path(), &records);
+    let archive = open(&path);
+    let mut renamed = changes(&archive);
+    renamed.rename(find(&archive, "b"), "が").unwrap();
+    save(&renamed, &options(folder.path())).unwrap();
+    let data = fs::read(&path).unwrap();
+    // The form of the names stays, also in the list of the pax format.
+    for name in [&shift_jis[..], "が".as_bytes()] {
+        assert!(data.windows(name.len()).any(|part| part == name));
+    }
+    let archive = open(&path);
+    assert!(archive.encoding().is_some());
+    let entry = archive.entry(find(&archive, "が"));
+    assert_eq!(entry.modified.unwrap().as_second(), i64::from(MODIFIED));
+    assert_eq!(entry.mode, Some(0o644));
+
+    write(&folder.path().join("c"), "data");
+    let owner = [
+        "--uid", "765", "--gid", "43", "--uname", "ann", "--gname", "team",
+    ];
+    let arguments = [&["-cf", "b.tar"][..], &owner, &["b", "c"]].concat();
+    write(&folder.path().join("b"), "data");
+    run(folder.path(), "bsdtar", &arguments);
+    let path = folder.path().join("b.tar");
+    let archive = open(&path);
+    let mut removed = changes(&archive);
+    removed.remove(find(&archive, "b"));
+    save(&removed, &options(folder.path())).unwrap();
+    let names = run(folder.path(), "bsdtar", &["-tvf", "b.tar"]);
+    assert!(names.contains("ann") && names.contains("team"), "{names}");
+    let numbers = run(
+        folder.path(),
+        "bsdtar",
+        &["--numeric-owner", "-tvf", "b.tar"],
+    );
+    assert!(
+        numbers.contains("765") && numbers.contains("43"),
+        "{numbers}"
+    );
+}
+
+#[test]
+fn a_7z_archive_loses_one_file_of_a_block() {
+    let folder = folder();
+    let data = noise(300_000);
+    write(&folder.path().join("d/a"), "first");
+    write(&folder.path().join("d/b"), &data);
+    write(&folder.path().join("d/c"), "third");
+    write(&folder.path().join("new"), noise(200_000));
+    for password in [None, Some(PASSWORD)] {
+        let path = folder.path().join("a.7z");
+        let create_options = CreateOptions {
+            format: CreateFormat::SevenZip,
+            password: password.map(str::to_owned),
+            replaces: true,
+            trash: Some(Trash::new(|item| {
+                fs::remove_file(item).map_err(|error| error.to_string())
+            })),
+            ..CreateOptions::default()
+        };
+        let docs = [folder.path().join("d")];
+        create(&docs, &path, &create_options, &Control::default()).unwrap();
+        let archive = open(&path);
+        let mut changes = changes(&archive);
+        changes.remove(find(&archive, "d/a"));
+        changes.add(&[folder.path().join("new")], None, false);
+        let options = EditOptions {
+            password: password.map(str::to_owned),
+            ..options(folder.path())
+        };
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let control = Control::new({
+            let reports = reports.clone();
+            move |progress| reports.lock().unwrap().push(progress)
+        });
+        changes.save(&options, &control).unwrap();
+        fs::remove_file(folder.path().join("trash/a.7z")).unwrap();
+        let archive = open(&path);
+        assert_eq!(paths(&archive), ["d", "d/b", "d/c", "new"]);
+        assert_eq!(read_with(&archive, "d/b", password).unwrap(), data);
+        assert_eq!(read_with(&archive, "d/c", password).unwrap(), b"third");
+
+        let reports = reports.lock().unwrap();
+        // The program reads all data twice.
+        let total = 2 * (300_000 + 200_000 + 5);
+        assert!(
+            reports
+                .iter()
+                .all(|report| report.total_bytes == Some(total))
+        );
+        assert!(reports.is_sorted_by_key(|report| report.bytes));
+        assert_eq!(reports.last().unwrap().bytes, total);
+    }
+}
+
+#[test]
+fn a_zip_archive_from_windows_keeps_its_folders() {
+    let folder = folder();
+    let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for name in ["d\\a", "b"] {
+        let options = SimpleFileOptions::default().system(zip::System::Dos);
+        writer.start_file(name, options).unwrap();
+        writer.write_all(b"data").unwrap();
+    }
+    let path = folder.path().join("a.zip");
+    write(&path, writer.finish().unwrap().into_inner());
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    changes.rename(find(&archive, "b"), "c").unwrap();
+    save(&changes, &options(folder.path())).unwrap();
+    assert_eq!(paths(&open(&path)), ["c", "d", "d/a"]);
+}
+
+#[test]
+fn the_metadata_of_the_mac_follows_its_item() {
+    let cases: [(&str, &[&str], &[&str]); 2] = [
+        (
+            "a.zip",
+            &["__MACOSX/d/._a", "__MACOSX/d/._b", "d/a", "d/b"],
+            &["__MACOSX", "__MACOSX/e", "__MACOSX/e/._c", "e", "e/c"],
+        ),
+        (
+            "a.tar",
+            &["d/._a", "d/a", "d/._b", "d/b"],
+            &["e", "e/._c", "e/c"],
+        ),
+    ];
+    for (name, before, after) in cases {
+        let folder = folder();
+        let path = folder.path().join(name);
+        let files: Vec<(&str, &[u8])> = before.iter().map(|name| (*name, &b"x"[..])).collect();
+        let records: Vec<_> = before.iter().map(|name| file(name, b"x")).collect();
+        write(
+            &path,
+            if name == "a.zip" {
+                zip(&files)
+            } else {
+                tar(&records)
+            },
+        );
+        let archive = open(&path);
+        let mut changes = changes(&archive);
+        changes.rename(find(&archive, "d"), "e").unwrap();
+        changes.rename(find(&archive, "d/a"), "c").unwrap();
+        changes.remove(find(&archive, "d/b"));
+        save(&changes, &options(folder.path())).unwrap();
+        assert_eq!(paths(&open(&path)), after, "{name}");
+    }
+}
+
+#[test]
+fn a_new_item_replaces_another_one_or_gets_a_number() {
+    let (folder, path) = sample("a.zip");
+    write(&folder.path().join("new/A.txt"), "new");
+    let new = [folder.path().join("new/A.txt")];
+    let archive = open(&path);
+    let docs = Some(find(&archive, "docs"));
+    let mut changes = changes(&archive);
+    // Two names that differ only in the case are the same file on most Macs.
+    assert_eq!(changes.conflicts(&new, docs), ["A.txt"]);
+    changes.add(&new, docs, false);
+    assert_eq!(changes.additions()[0].name, "A 2.txt");
+    assert!(changes.conflicts(&new, None).is_empty());
+
+    changes.discard_addition(0);
+    assert!(changes.is_empty());
+    changes.add(&new, docs, true);
+    changes.add(&new, docs, true);
+    assert_eq!(changes.additions().len(), 1);
+    save(&changes, &options(folder.path())).unwrap();
+    let archive = open(&path);
+    assert_eq!(read(&archive, "docs/A.txt"), b"new");
+    assert!(!paths(&archive).contains(&"docs/a.txt".to_owned()));
+}
+
+#[test]
+fn an_addition_disappears_together_with_its_folder() {
+    let (folder, path) = sample("a.zip");
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    let new = [folder.path().join("new/c.txt")];
+    let subfolder = find(&archive, "docs/b");
+    changes.add(&new, Some(subfolder), false);
+    write(&folder.path().join("new/b"), "file");
+    changes.add(
+        &[folder.path().join("new/b")],
+        Some(find(&archive, "docs")),
+        true,
+    );
+    assert!(changes.is_removed(find(&archive, "docs/b/empty")));
+    assert_eq!(changes.additions().len(), 1);
+    // The new item goes into the first folder that stays.
+    changes.add(&new, Some(subfolder), false);
+    save(&changes, &options(folder.path())).unwrap();
+    let archive = open(&path);
+    assert_eq!(read(&archive, "docs/b"), b"file");
+    assert_eq!(read(&archive, "docs/c.txt"), b"third");
+}
+
+#[test]
+fn changes_reject_invalid_names() {
+    let (_folder, path) = sample("a.zip");
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    let id = find(&archive, "docs/a.txt");
+    for name in ["", ".", "..", "a/b", "a\\b", "a\0", &"x".repeat(256)] {
+        let error = changes.rename(id, name).unwrap_err();
+        assert!(matches!(error, Error::InvalidName(_)), "{name}");
+    }
+    for name in ["tool", "TOOL"] {
+        let error = changes.rename(id, name).unwrap_err();
+        assert!(matches!(error, Error::AlreadyExists(_)), "{name}");
+    }
+    assert!(changes.is_empty());
+    // The name of a removed item is free, and so is another case of the own name.
+    changes.remove(find(&archive, "docs/tool"));
+    changes.rename(id, "tool").unwrap();
+    changes.rename(id, "A.txt").unwrap();
+    assert_eq!(changes.new_name(id), Some("A.txt"));
+    changes.rename(id, "a.txt").unwrap();
+    assert_eq!(changes.new_name(id), None);
+    // The return of the removed item needs its name.
+    changes.rename(id, "tool").unwrap();
+    let error = changes.restore(find(&archive, "docs/tool")).unwrap_err();
+    assert!(matches!(error, Error::AlreadyExists(_)));
+}
+
+#[test]
+fn an_archive_cannot_become_empty() {
+    let (folder, path) = sample("a.zip");
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    changes.remove(find(&archive, "docs"));
+    let error = save(&changes, &options(folder.path())).unwrap_err();
+    assert!(matches!(error, Error::NothingRemains), "{error}");
+}
+
+#[test]
+fn a_failure_keeps_the_old_archive() {
+    let (folder, path) = sample("a.zip");
+    let before = fs::read(&path).unwrap();
+    let archive = open(&path);
+    let mut renamed = changes(&archive);
+    renamed.rename(find(&archive, "docs"), "papers").unwrap();
+
+    let failing = EditOptions {
+        trash: Some(Trash::new(|_| Err("The volume has no trash".to_owned()))),
+        ..EditOptions::default()
+    };
+    let error = save(&renamed, &failing).unwrap_err();
+    let Error::NotReplaced { paths: kept, .. } = error else {
+        panic!("{error}");
+    };
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let control = Control::default();
+    control.cancel();
+    let error = renamed.save(&options(folder.path()), &control).unwrap_err();
+    assert!(matches!(error, Error::Canceled), "{error}");
+
+    let mut missing = changes(&archive);
+    missing.add(&[folder.path().join("missing")], None, false);
+    assert!(save(&missing, &options(folder.path())).is_err());
+    let mut itself = changes(&archive);
+    itself.add(&[folder.path().to_owned()], None, false);
+    let error = save(&itself, &options(folder.path())).unwrap_err();
+    assert!(matches!(error, Error::ReplacesSource(_)), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(files(folder.path()), ["a.zip"]);
+    assert!(
+        !tree(folder.path())
+            .iter()
+            .any(|item| item.starts_with(".valise"))
+    );
+
+    // The user accepts the loss of the old archive.
+    let accepting = EditOptions {
+        may_delete: kept,
+        ..failing
+    };
+    save(&renamed, &accepting).unwrap();
+    assert!(paths(&open(&path)).contains(&"papers/a.txt".to_owned()));
+    // The identifiers belong to the old archive.
+    let error = save(&renamed, &options(folder.path())).unwrap_err();
+    assert!(matches!(error, Error::Changed(_)), "{error}");
+}
+
+#[test]
+fn a_damaged_item_prevents_the_change_until_its_removal() {
+    let folder = folder();
+    let path = folder.path().join("a.zip");
+    let mut data = zip(&[("a", b"first"), ("b", b"second")]);
+    replace(&mut data, b"first", b"fIrst");
+    write(&path, &data);
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    changes.rename(find(&archive, "b"), "c").unwrap();
+    let error = save(&changes, &options(folder.path())).unwrap_err();
+    assert!(
+        matches!(&error, Error::NotSaved { item: Some(item), .. } if item == "a"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), data);
+    changes.remove(find(&archive, "a"));
+    save(&changes, &options(folder.path())).unwrap();
+    assert_eq!(read(&open(&path), "c"), b"second");
+}
+
+#[test]
+fn some_archives_do_not_accept_changes() {
+    let (folder, _) = sample("a.zip");
+    let path = |name: &str| folder.path().join(name);
+    let options = CreateOptions {
+        part_size: Some(64 << 10),
+        ..CreateOptions::default()
+    };
+    create(
+        &[path("docs")],
+        &path("split.zip"),
+        &options,
+        &Control::default(),
+    )
+    .unwrap();
+    run(folder.path(), "bsdtar", &["-cjf", "a.tar.bz2", "docs"]);
+    run(
+        folder.path(),
+        "bsdtar",
+        &["-cf", "a.cpio", "--format", "cpio", "docs"],
+    );
+    run(folder.path(), "gzip", &["-k", "docs/a.txt"]);
+    let cases = [
+        (path("split.zip.001"), "split"),
+        (path("a.tar.bz2"), "compression"),
+        (path("a.cpio"), "cpio"),
+        (path("docs/a.txt.gz"), "Compressed file"),
+        (fixture("rar5-solid.rar"), "RAR"),
+    ];
+    for (path, reason) in cases {
+        let archive = open(&path);
+        let error = archive.check_changeable().unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(Changes::new(archive).is_err());
+    }
+    let archive = open(&path("a.zip"));
+    archive.check_changeable().unwrap();
+}
+
+#[test]
+fn a_changed_archive_keeps_its_attributes_and_the_link_to_it() {
+    let (folder, path) = sample("a.zip");
+    let attribute = "com.apple.quarantine";
+    let value = "0081;00000000;Safari;";
+    run(folder.path(), "xattr", &["-w", attribute, value, "a.zip"]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let alias = folder.path().join("alias.zip");
+    symlink("a.zip", &alias).unwrap();
+    let archive = open(&alias);
+    let mut changes = changes(&archive);
+    changes.remove(find(&archive, "docs/tool"));
+    save(&changes, &options(folder.path())).unwrap();
+    assert!(alias.is_symlink());
+    assert_eq!(paths(&open(&path)).len(), 6);
+    let mode = path.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let text = run(folder.path(), "xattr", &["-p", attribute, "a.zip"]);
+    assert_eq!(text.trim(), value);
+}
+
+#[test]
+fn archives_of_other_programs_accept_changes() {
+    let archives = [
+        ("aes256.zip", Some("password")),
+        ("bcj2.7z", None),
+        ("encrypted-names.7z", Some("12345678")),
+        ("unicode-path.zip", None),
+    ];
+    for (name, password) in archives {
+        let folder = folder();
+        let path = folder.path().join(name);
+        fs::copy(fixture(name), &path).unwrap();
+        let archive = match password {
+            Some(password) => open_with(&path, password).unwrap(),
+            None => open(&path),
+        };
+        let is_file = |id: &valise_core::EntryId| archive.entry(*id).kind == EntryKind::File;
+        let file = archive.ids().find(is_file).unwrap();
+        let old = archive.entry_path(file);
+        let data = read_with(&archive, &old, password).unwrap();
+        let mut changes = changes(&archive);
+        changes.rename(file, "が").unwrap();
+        let options = EditOptions {
+            password: password.map(str::to_owned),
+            ..options(folder.path())
+        };
+        save(&changes, &options).unwrap_or_else(|error| panic!("{name}: {error}"));
+
+        let archive = match password {
+            Some(password) => open_with(&path, password).unwrap(),
+            None => open(&path),
+        };
+        let new = match old.rsplit_once('/') {
+            Some((folder, _)) => format!("{folder}/が"),
+            None => "が".to_owned(),
+        };
+        assert_eq!(read_with(&archive, &new, password).unwrap(), data, "{name}");
+        assert_eq!(paths(&archive).len(), changes.archive().entries().len());
+    }
+}

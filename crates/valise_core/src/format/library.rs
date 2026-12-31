@@ -12,14 +12,19 @@ use jiff::Timestamp;
 use valise_libarchive::{Decompressor, Header, Kind, Reader};
 
 use super::{
-    Data, Decoder, Flow, Listing, RecordList, Request, Wanted, error_reason, permissions,
-    read_fully,
+    Container, Data, Decoder, Flow, Listing, RecordList, Request, Wanted, error_reason,
+    permissions, read_fully,
 };
 use crate::{
-    Control, Error,
+    Control, CreateFormat, Error,
     tree::{RawName, Record, RecordKind},
     volumes::{self, VolumeReader, Volumes},
 };
+
+/// The first bytes of a file with gzip, with xz, and with Zstandard.
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+const XZ_MAGIC: [u8; 4] = [0xfd, b'7', b'z', b'X'];
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
 /// The size of the buffer between the file and a decoder of this crate.
 const BUFFER_SIZE: usize = 128 * 1024;
@@ -279,9 +284,14 @@ pub(super) fn list(
         }
         records = vec![single_file(volumes)];
     }
+    let container = match format.as_str() {
+        "tar" if !is_single_file => tar_container(volumes, is_compressed, control)?,
+        _ => Container::ReadOnly,
+    };
     Ok(Listing {
         records,
         damage,
+        container,
         decoder: Box::new(LibraryDecoder {
             is_single_file,
             is_rar: format == "RAR",
@@ -292,6 +302,55 @@ pub(super) fn list(
             format
         },
     })
+}
+
+/// Finds the compression of a tar archive.
+fn tar_container(
+    volumes: &Volumes,
+    is_compressed: bool,
+    control: &Control,
+) -> Result<Container, Error> {
+    if !is_compressed {
+        return Ok(Container::Tar(None));
+    }
+    let mut magic = [0; 4];
+    read_fully(&mut volumes.reader(control), &mut magic)
+        .map_err(|error| volumes.read_error(control, error))?;
+    let format = match magic {
+        magic if magic.starts_with(&GZIP_MAGIC) => CreateFormat::TarGz,
+        XZ_MAGIC => CreateFormat::TarXz,
+        ZSTD_MAGIC => CreateFormat::TarZst,
+        _ => return Ok(Container::OtherTar),
+    };
+    Ok(Container::Tar(Some(format)))
+}
+
+/// Calls `each` with the position and the header of each entry of a tar archive. The reader stands at the
+/// start of the data. The function also reads the end of the archive, which can contain a
+/// checksum.
+pub(crate) fn copy_tar(
+    volumes: &Volumes,
+    control: &Control,
+    each: &mut dyn FnMut(usize, &Header, &mut Reader<'static>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let source = decompress(volumes, volumes.reader(control), control)?;
+    let Input {
+        mut reader, stream, ..
+    } = open(volumes, source, None, control)?;
+    let mut index = 0;
+    while let Some(header) = reader
+        .next_header()
+        .map_err(|error| to_error(volumes, control, error))?
+    {
+        control.check()?;
+        each(index, &header, &mut reader)?;
+        index += 1;
+    }
+    if let Some(mut stream) = stream {
+        io::copy(&mut stream, &mut io::sink())
+            .map_err(|error| volumes.read_error(control, error))?;
+    }
+    Ok(())
 }
 
 /// Shortens the name from libarchive, such as "ZIP 2.0 (deflation)".
@@ -449,7 +508,11 @@ impl Decoder for LibraryDecoder {
 }
 
 /// Finds the meaning of an error. libarchive has no codes for these cases.
-fn to_error(volumes: &Volumes, control: &Control, error: valise_libarchive::Error) -> Error {
+pub(crate) fn to_error(
+    volumes: &Volumes,
+    control: &Control,
+    error: valise_libarchive::Error,
+) -> Error {
     let message = match error {
         valise_libarchive::Error::Io(error) => return volumes.read_error(control, error),
         valise_libarchive::Error::Archive { message, .. } => message,

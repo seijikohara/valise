@@ -1,0 +1,586 @@
+//! Changes the content of an archive.
+//!
+//! The function writes a new file next to the archive, checks it, and replaces the archive
+//! at the end. An error leaves the archive without a change.
+
+pub(crate) mod plan;
+mod seven_zip;
+mod tar;
+mod zip;
+
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    fs::File,
+    io::{self, BufWriter},
+    path::{Path, PathBuf},
+};
+
+use unicode_normalization::UnicodeNormalization as _;
+
+use self::plan::{Plan, describe};
+use crate::{
+    Archive, Control, CreateFormat, CreateOptions, EntryId, EntryKind, Error, Level, MacMetadata,
+    OpenOptions, Progress, Trash,
+    archive::BUFFER_SIZE,
+    control::Meter,
+    create::{FoundItem, Job, METADATA_FOLDER, Source, Sources, measure},
+    files::{Moves, copy_attributes, numbered},
+    format::Container,
+    mac_metadata,
+    safety::split_path,
+    staging::Staging,
+    tree::to_nfc,
+};
+
+/// The largest file that tests the password before the work starts, in bytes. The check at
+/// the end tests all files.
+const PASSWORD_TEST_SIZE: u64 = 1 << 20;
+
+/// Changes of the content of an archive that are not saved yet.
+///
+/// The names in a folder stay different, also if the letters differ only in their case.
+#[derive(Clone, Debug)]
+pub struct Changes {
+    archive: Archive,
+    /// The removed items. They do not contain the content of a removed folder.
+    removed: HashSet<EntryId>,
+    /// The new names.
+    names: HashMap<EntryId, String>,
+    additions: Vec<Addition>,
+}
+
+/// A file or a folder that [`Changes`] add to an archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Addition {
+    /// The path on the disk.
+    pub path: PathBuf,
+    /// The folder in the archive. `None` means the top.
+    pub folder: Option<EntryId>,
+    /// The name in the archive.
+    pub name: String,
+}
+
+/// The options for [`Changes::save`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditOptions {
+    /// The password of an encrypted archive. New files get the same password.
+    pub password: Option<String>,
+    /// The strength of the compression for new files.
+    pub level: Level,
+    /// The names of files and folders that stay outside. "*" stands for any text.
+    pub exclusions: Vec<String>,
+    /// The functions that keep the metadata of new files. `None` adds them without it.
+    pub mac_metadata: Option<MacMetadata>,
+    /// The trash for the old archive. An error of the trash, or no trash at all, ends the
+    /// operation, and the old archive stays.
+    pub trash: Option<Trash>,
+    /// The files that Valise deletes if they cannot move to the trash. Ask the user after
+    /// [`Error::NotReplaced`], and pass the files of the error.
+    pub may_delete: Vec<PathBuf>,
+    /// The folder for a small record of the running operation. [`crate::recover`] needs it
+    /// after a crash to move the old archive back.
+    pub recovery_folder: Option<PathBuf>,
+}
+
+impl Archive {
+    /// Returns an error if Valise cannot change the content of the archive. The text tells
+    /// the user the reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`] for a split archive, for a damaged archive, and for a
+    /// format that Valise cannot write.
+    pub fn check_changeable(&self) -> Result<(), Error> {
+        let reason = if self.files().len() > 1 || self.volumes().is_split_zip {
+            "Valise cannot change a split archive".to_owned()
+        } else if self.damage().is_some() {
+            "Valise cannot change a damaged archive".to_owned()
+        } else {
+            match self.container() {
+                Container::Zip | Container::SevenZip { .. } | Container::Tar(_) => return Ok(()),
+                Container::OtherTar => {
+                    "Valise cannot change a tar archive with this compression".to_owned()
+                }
+                Container::ReadOnly => {
+                    format!(
+                        "Valise cannot change an archive with the format “{}”",
+                        self.format()
+                    )
+                }
+            }
+        };
+        Err(Error::Unsupported(format!(
+            "{reason}. Extract the files, and create a new archive"
+        )))
+    }
+}
+
+impl Changes {
+    /// Starts without a change.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Archive::check_changeable`].
+    pub fn new(archive: Archive) -> Result<Self, Error> {
+        archive.check_changeable()?;
+        Ok(Self {
+            archive,
+            removed: HashSet::new(),
+            names: HashMap::new(),
+            additions: Vec::new(),
+        })
+    }
+
+    /// Returns the archive with the old content.
+    pub fn archive(&self) -> &Archive {
+        &self.archive
+    }
+
+    /// Returns whether [`Self::save`] would have no effect.
+    pub fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.names.is_empty() && self.additions.is_empty()
+    }
+
+    /// Returns the removed items without the content of removed folders.
+    pub fn removed(&self) -> impl Iterator<Item = EntryId> {
+        self.removed.iter().copied()
+    }
+
+    /// Returns the items with a new name.
+    pub fn renamed(&self) -> impl Iterator<Item = EntryId> {
+        let ids = self.names.keys().copied();
+        ids.filter(|id| !self.is_removed(*id))
+    }
+
+    /// Returns the new files and folders in the order of their addition.
+    pub fn additions(&self) -> &[Addition] {
+        &self.additions
+    }
+
+    /// Returns whether an item or a folder around it is removed.
+    pub fn is_removed(&self, id: EntryId) -> bool {
+        self.removal(id).is_some()
+    }
+
+    /// Returns the outermost removed folder around an item, or the item itself.
+    fn removal(&self, id: EntryId) -> Option<EntryId> {
+        std::iter::successors(Some(id), |id| self.archive.entry(*id).parent)
+            .filter(|id| self.removed.contains(id))
+            .last()
+    }
+
+    /// Returns the new name of an item, or `None` if the name stays.
+    pub fn new_name(&self, id: EntryId) -> Option<&str> {
+        self.names.get(&id).map(String::as_str)
+    }
+
+    /// Returns the name of an item after the changes.
+    pub fn name(&self, id: EntryId) -> &str {
+        self.new_name(id)
+            .unwrap_or_else(|| &self.archive.entry(id).name)
+    }
+
+    /// Removes an item together with its content, and also the additions inside it.
+    pub fn remove(&mut self, id: EntryId) {
+        if self.is_removed(id) {
+            return;
+        }
+        self.removed.insert(id);
+        let mut additions = std::mem::take(&mut self.additions);
+        additions.retain(|addition| addition.folder.is_none_or(|id| !self.is_removed(id)));
+        self.additions = additions;
+    }
+
+    /// Takes back the removal of an item or of the folder around it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::AlreadyExists`] if another item got the name in the meantime.
+    pub fn restore(&mut self, id: EntryId) -> Result<(), Error> {
+        let Some(id) = self.removal(id) else {
+            return Ok(());
+        };
+        let folder = self.archive.entry(id).parent;
+        let name = self.name(id).to_owned();
+        self.check_free(&name, folder, id)?;
+        self.removed.remove(&id);
+        Ok(())
+    }
+
+    /// Changes the name of an item. The old name takes the change back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidName`] if a file cannot have the name. Returns
+    /// [`Error::AlreadyExists`] if another item in the folder has it.
+    pub fn rename(&mut self, id: EntryId, name: &str) -> Result<(), Error> {
+        // Programs for Windows treat "\" as the separator of a path.
+        let is_valid = !name.contains(['/', '\\'])
+            && split_path(name).is_ok_and(|parts| matches!(parts.as_slice(), [_]));
+        if !is_valid {
+            return Err(Error::InvalidName(name.to_owned()));
+        }
+        let entry = self.archive.entry(id);
+        self.check_free(name, entry.parent, id)?;
+        if entry.name == name {
+            self.names.remove(&id);
+        } else {
+            self.names.insert(id, to_nfc(name.into()));
+        }
+        Ok(())
+    }
+
+    /// Returns the names of new files that exist in the folder.
+    pub fn conflicts(&self, paths: &[PathBuf], folder: Option<EntryId>) -> Vec<String> {
+        let taken = self.taken(self.stable_folder(folder));
+        let names = paths.iter().filter_map(|path| file_name(path));
+        names
+            .filter(|name| taken.contains_key(&key(name)))
+            .collect()
+    }
+
+    /// Adds files and folders with their content. A name that exists in the folder gets a
+    /// number, or replaces the item if `replaces` is true.
+    ///
+    /// The function does not read the files. [`Self::save`] reads them.
+    pub fn add(&mut self, paths: &[PathBuf], folder: Option<EntryId>, replaces: bool) {
+        let folder = self.stable_folder(folder);
+        let old = self.taken(folder);
+        let mut names: HashSet<String> = old.keys().cloned().collect();
+        if replaces {
+            for name in paths.iter().filter_map(|path| file_name(path)) {
+                names.remove(&key(&name));
+                if let Some(Some(id)) = old.get(&key(&name)) {
+                    self.remove(*id);
+                }
+                self.additions
+                    .retain(|other| other.folder != folder || key(&other.name) != key(&name));
+            }
+        }
+        for path in paths {
+            let Some(first) = file_name(path) else {
+                continue;
+            };
+            let mut name = first.clone();
+            let mut number = 2;
+            while !names.insert(key(&name)) {
+                let next = numbered(Path::new(&first), number, path.is_dir());
+                name = next.to_string_lossy().into_owned();
+                number += 1;
+            }
+            self.additions.push(Addition {
+                path: path.clone(),
+                folder,
+                name,
+            });
+        }
+    }
+
+    /// Takes back the addition with a position in [`Self::additions`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the position does not exist.
+    pub fn discard_addition(&mut self, index: usize) {
+        self.additions.remove(index);
+    }
+
+    /// Returns the folder, or the first folder around it that stays.
+    fn stable_folder(&self, folder: Option<EntryId>) -> Option<EntryId> {
+        let folder = match self.removal(folder?) {
+            Some(removed) => self.archive.entry(removed).parent?,
+            None => folder?,
+        };
+        let entry = self.archive.entry(folder);
+        if entry.kind == EntryKind::Folder {
+            Some(folder)
+        } else {
+            entry.parent
+        }
+    }
+
+    /// Returns the names in a folder after the changes. The value is `None` for an addition.
+    fn taken(&self, folder: Option<EntryId>) -> HashMap<String, Option<EntryId>> {
+        let children = match folder {
+            Some(id) => &self.archive.entry(id).children,
+            None => self.archive.roots(),
+        };
+        let children = children.iter().filter(|id| !self.removed.contains(id));
+        let additions = self.additions.iter();
+        let additions = additions.filter(|addition| addition.folder == folder);
+        children
+            .map(|id| (key(self.name(*id)), Some(*id)))
+            .chain(additions.map(|addition| (key(&addition.name), None)))
+            .collect()
+    }
+
+    /// Returns an error if another item than `id` has the name.
+    fn check_free(&self, name: &str, folder: Option<EntryId>, id: EntryId) -> Result<(), Error> {
+        match self.taken(folder).get(&key(name)) {
+            Some(other) if *other != Some(id) => Err(Error::AlreadyExists(name.into())),
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes the archive with all changes, checks it, and replaces the old archive. All
+    /// [`EntryId`]s become invalid, so open the archive again.
+    ///
+    /// A ZIP archive and a 7z archive keep the compressed data of unchanged items, except
+    /// for the items that 7z compressed together with a removed one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::PasswordRequired`] or [`Error::WrongPassword`] for an encrypted
+    /// archive. Returns [`Error::NotSaved`] if the new archive is not intact. Returns
+    /// [`Error::NotReplaced`] if the old archive cannot move to the trash. Returns other
+    /// errors if a file is not readable. The old archive stays after each error.
+    pub fn save(&self, options: &EditOptions, control: &Control) -> Result<(), Error> {
+        control.check()?;
+        let volumes = self.archive.volumes();
+        volumes.check_unchanged()?;
+        // The new file replaces the archive itself, and not a link to it.
+        let path = volumes
+            .first()
+            .canonicalize()
+            .map_err(Error::file(volumes.first()))?;
+        let create_options = self.create_options(options, control)?;
+        let plan = Plan::new(self)?;
+        let mut sources = self.sources(&create_options, &path, control)?;
+        if plan.is_empty() && sources.is_empty() {
+            return Err(Error::NothingRemains);
+        }
+        let folder = path.parent().unwrap_or(Path::new("/"));
+        let mut staging = Staging::new(folder, options.recovery_folder.as_deref())?;
+        if let Some(functions) = options.mac_metadata {
+            sources = add_metadata(
+                sources,
+                &plan,
+                functions,
+                &create_options,
+                &staging,
+                control,
+            )?;
+        }
+        let new = staging.path().join(path.file_name().unwrap_or_default());
+
+        // The check reads all data again.
+        let size = plan.size() + measure(&sources).1;
+        let total = size.saturating_mul(2);
+        let job = Job {
+            sources: &sources,
+            options: &create_options,
+            control,
+            destination: &path,
+            ahead: None,
+            meter: RefCell::new(Meter::new(control, Some(total), None)),
+            failure: RefCell::new(None),
+        };
+        self.write(&job, &plan, &new)?;
+        copy_attributes(&path, &new)?;
+        let done = Progress {
+            bytes: size,
+            total_bytes: Some(total),
+            ..Progress::default()
+        };
+        self.check(
+            &new,
+            &plan,
+            &sources,
+            &create_options,
+            &control.next_step(done),
+        )?;
+
+        volumes.check_unchanged()?;
+        control.check()?;
+        let mut moves = Moves::new(&mut staging);
+        moves.put_aside(&path).map_err(Error::file(&path))?;
+        moves.rename(&new, &path).map_err(Error::file(&path))?;
+        moves.trash_replaced(options.trash.as_ref(), &options.may_delete)?;
+        moves.finish();
+        Ok(())
+    }
+
+    /// Returns the options for the new files. The function also checks the password.
+    fn create_options(
+        &self,
+        options: &EditOptions,
+        control: &Control,
+    ) -> Result<CreateOptions, Error> {
+        let (format, encrypts_names) = match self.archive.container() {
+            Container::SevenZip { hides_names, .. } => (CreateFormat::SevenZip, *hides_names),
+            Container::Tar(format) => (format.unwrap_or(CreateFormat::TarGz), false),
+            _ => (CreateFormat::Zip, false),
+        };
+        let password = options.password.clone().filter(|text| !text.is_empty());
+        let is_encrypted = encrypts_names || self.archive.is_encrypted();
+        if is_encrypted {
+            if password.is_none() {
+                return Err(Error::PasswordRequired);
+            }
+            self.test_password(password.as_deref(), control)?;
+        }
+        Ok(CreateOptions {
+            format,
+            level: options.level,
+            password: password.filter(|_| is_encrypted),
+            encrypts_names,
+            exclusions: options.exclusions.clone(),
+            ..CreateOptions::default()
+        })
+    }
+
+    /// Reads the smallest encrypted file. A wrong password then costs no time.
+    fn test_password(&self, password: Option<&str>, control: &Control) -> Result<(), Error> {
+        let archive = &self.archive;
+        let size = |id: &EntryId| archive.entry(*id).size.unwrap_or(u64::MAX);
+        let is_candidate = |id: &EntryId| {
+            let entry = archive.entry(*id);
+            entry.is_encrypted && entry.kind == EntryKind::File && size(id) <= PASSWORD_TEST_SIZE
+        };
+        let Some(id) = archive.ids().filter(is_candidate).min_by_key(size) else {
+            return Ok(());
+        };
+        let limit = usize::try_from(PASSWORD_TEST_SIZE).unwrap_or(usize::MAX);
+        match archive.read(id, limit, password, control) {
+            // The user can remove a damaged file.
+            Ok(_) | Err(Error::Damaged { .. } | Error::Unsupported(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Finds the new files with their paths in the archive.
+    fn sources(
+        &self,
+        options: &CreateOptions,
+        path: &Path,
+        control: &Control,
+    ) -> Result<Vec<Source>, Error> {
+        let additions = self.additions.iter().rev();
+        let items = additions.map(|addition| FoundItem {
+            path: addition.path.clone(),
+            original: addition.name.clone(),
+            name: match addition.folder {
+                Some(folder) => format!("{}/{}", self.path(folder), addition.name),
+                None => addition.name.clone(),
+            },
+        });
+        let sources = Sources::collect(items.collect(), options, &[path.to_owned()], control)?;
+        Ok(sources.items)
+    }
+
+    /// Returns the path of an item after the changes.
+    fn path(&self, id: EntryId) -> String {
+        let ids = std::iter::successors(Some(id), |id| self.archive.entry(*id).parent);
+        let mut parts: Vec<&str> = ids.map(|id| self.name(id)).collect();
+        parts.reverse();
+        parts.join("/")
+    }
+
+    /// Writes the new archive.
+    fn write(&self, job: &Job<'_>, plan: &Plan<'_>, path: &Path) -> Result<(), Error> {
+        let archive = &self.archive;
+        let file = File::create_new(path).map_err(Error::file(path))?;
+        let output = BufWriter::with_capacity(BUFFER_SIZE, file);
+        let output = match archive.container() {
+            Container::SevenZip { archive: list, .. } => {
+                seven_zip::write(job, archive, list, plan, output)
+            }
+            Container::Tar(format) => tar::write(job, archive, plan, *format, output),
+            _ => zip::write(job, archive, plan, output),
+        }?;
+        output
+            .into_inner()
+            .map_err(io::IntoInnerError::into_error)
+            // The old archive can be the only other copy, and the trash is not a must.
+            .and_then(|file| file.sync_all())
+            .map_err(|error| job.fail(error))
+    }
+
+    /// Opens the new archive, compares its list with the expected one, and reads all data.
+    fn check(
+        &self,
+        path: &Path,
+        plan: &Plan<'_>,
+        sources: &[Source],
+        options: &CreateOptions,
+        control: &Control,
+    ) -> Result<(), Error> {
+        let not_saved = |item, error: &Error| Error::NotSaved {
+            item,
+            reason: crate::error::sentence(&error.to_string()),
+        };
+        let password = options.password.clone();
+        let open_options = OpenOptions {
+            password: password.clone(),
+            language: None,
+        };
+        let archive = match Archive::open(path, &open_options, control) {
+            Err(error @ (Error::Damaged { .. } | Error::NotAnArchive(_))) => {
+                return Err(not_saved(None, &error));
+            }
+            result => result?,
+        };
+        let mut expected = plan.descriptions();
+        expected.extend(sources.iter().map(Source::description));
+        expected.sort_unstable();
+        let encoding = self.archive.current_encoding();
+        let records = archive.records().iter();
+        let mut found: Vec<_> = records
+            .map(|record| describe(record, record.name.decode(encoding)))
+            .collect();
+        found.sort_unstable();
+        if archive.damage().is_some() || found != expected {
+            return Err(Error::NotSaved {
+                item: None,
+                reason: "The list of the content is different.".to_owned(),
+            });
+        }
+        let result = archive.verify(password.as_deref(), control)?;
+        let damage = result.damaged.into_iter().next();
+        let reason = |reason: &str| crate::error::sentence(reason);
+        match (damage, result.archive_damage) {
+            (None, None) => Ok(()),
+            (Some(item), _) => Err(Error::NotSaved {
+                item: Some(item.path),
+                reason: reason(&item.reason),
+            }),
+            (None, Some(damage)) => Err(Error::NotSaved {
+                item: None,
+                reason: reason(&damage),
+            }),
+        }
+    }
+}
+
+/// Adds the metadata of the Mac to the new files. An item of the archive with the same path
+/// stays instead.
+fn add_metadata(
+    sources: Vec<Source>,
+    plan: &Plan<'_>,
+    functions: MacMetadata,
+    options: &CreateOptions,
+    staging: &Staging,
+    control: &Control,
+) -> Result<Vec<Source>, Error> {
+    let folder = staging.path().join(METADATA_FOLDER);
+    let mut sources =
+        mac_metadata::add_sources(sources, functions, options.format, &folder, control)?;
+    let taken: HashSet<String> = plan
+        .descriptions()
+        .into_iter()
+        .map(|(path, _, _)| path)
+        .collect();
+    sources.retain(|source| !source.path.starts_with(&folder) || !taken.contains(&source.name));
+    Ok(sources)
+}
+
+/// Returns the name of a new file in the archive.
+fn file_name(path: &Path) -> Option<String> {
+    Some(to_nfc(path.file_name()?.to_string_lossy()))
+}
+
+/// Returns a text that is equal for two names that the disk of most Macs treats as equal.
+fn key(name: &str) -> String {
+    name.to_lowercase().nfc().collect()
+}

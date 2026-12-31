@@ -5,11 +5,11 @@
 
 mod ahead;
 mod parts;
-mod seven_zip;
+pub(crate) mod seven_zip;
 mod sources;
-mod tar;
+pub(crate) mod tar;
 mod windows;
-mod zip;
+pub(crate) mod zip;
 
 use std::{
     cell::RefCell,
@@ -18,12 +18,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) use self::sources::{Source, SourceKind};
+pub(crate) use self::sources::{FoundItem, Source, SourceKind, Sources};
 pub use self::windows::{NameIssue, NameProblem};
 use self::{
     ahead::ReadAhead,
     parts::{PartWriter, part_path},
-    sources::Sources,
     windows::name_issues,
 };
 use crate::{
@@ -48,7 +47,7 @@ pub const MAC_EXCLUSIONS: [&str; 6] = [
 pub const DEVELOPER_EXCLUSIONS: [&str; 3] = [".git", ".hg", ".svn"];
 
 /// The folder in the hidden folder for the metadata of the Mac.
-const METADATA_FOLDER: &str = "Mac metadata";
+pub(crate) const METADATA_FOLDER: &str = "Mac metadata";
 /// The smallest size of a part in bytes. A smaller one would create thousands of
 /// files.
 const SMALLEST_PART: u64 = 64 << 10;
@@ -329,7 +328,7 @@ pub fn create(
 }
 
 /// Returns the number of files and links, and the size of their data.
-fn measure(items: &[Source]) -> (usize, u64) {
+pub(crate) fn measure(items: &[Source]) -> (usize, u64) {
     let files = items.iter().filter(|item| item.kind != SourceKind::Folder);
     (files.count(), items.iter().map(Source::size).sum())
 }
@@ -391,16 +390,16 @@ fn place(
 }
 
 /// The shared state of the writers.
-struct Job<'a> {
-    sources: &'a [Source],
-    options: &'a CreateOptions,
-    control: &'a Control,
-    destination: &'a Path,
+pub(crate) struct Job<'a> {
+    pub sources: &'a [Source],
+    pub options: &'a CreateOptions,
+    pub control: &'a Control,
+    pub destination: &'a Path,
     /// The small files. `None` means that each reader opens its file.
-    ahead: Option<&'a ReadAhead<'a>>,
-    meter: RefCell<Meter>,
+    pub ahead: Option<&'a ReadAhead<'a>>,
+    pub meter: RefCell<Meter>,
     /// The reason why a [`SourceReader`] failed. The encoders return only a text.
-    failure: RefCell<Option<Error>>,
+    pub failure: RefCell<Option<Error>>,
 }
 
 impl<'a> Job<'a> {
@@ -432,8 +431,14 @@ impl<'a> Job<'a> {
         }
     }
 
+    /// Counts data that comes from another archive.
+    pub fn count(&self, bytes: u64) -> Result<(), Error> {
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+        self.meter.borrow_mut().advance(bytes)
+    }
+
     /// Returns the reason for the failure of an encoder.
-    fn fail(&self, error: io::Error) -> Error {
+    pub fn fail(&self, error: io::Error) -> Error {
         if self.control.is_canceled() {
             return Error::Canceled;
         }

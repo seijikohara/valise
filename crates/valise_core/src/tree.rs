@@ -141,7 +141,7 @@ impl RawName {
         to_nfc(name)
     }
 
-    fn bytes(&self) -> &[u8] {
+    pub fn bytes(&self) -> &[u8] {
         match self {
             Self::Unicode(name) => name.as_bytes(),
             Self::Bytes(name) => name,
@@ -155,7 +155,7 @@ impl RawName {
 
     /// Returns the bytes of the path without the parts that have no meaning. Two
     /// records with equal bytes describe the same item.
-    fn path(&self) -> Box<[u8]> {
+    pub fn path(&self) -> Box<[u8]> {
         let parts = self.bytes().split(|byte| *byte == b'/');
         let parts: Vec<&[u8]> = parts
             .filter(|part| !part.is_empty() && *part != b".")
@@ -202,6 +202,9 @@ pub(crate) struct Record {
 pub(crate) struct Tree {
     pub entries: Vec<Entry>,
     pub roots: Vec<EntryId>,
+    /// The item that each record describes. A later record can replace the data of an
+    /// earlier one, and both describe the same item. A record of the root has no item.
+    pub owners: Vec<Option<EntryId>>,
 }
 
 /// The first number for an item with the name of another one.
@@ -250,6 +253,7 @@ impl Tree {
             tree: Self {
                 entries: Vec::with_capacity(records.len()),
                 roots: Vec::new(),
+                owners: Vec::with_capacity(records.len()),
             },
             names: HashMap::with_capacity(records.len()),
             equal_names: HashMap::new(),
@@ -259,7 +263,8 @@ impl Tree {
         };
         for index in 0..records.len() {
             control.check()?;
-            builder.add(index);
+            let owner = builder.add(index);
+            builder.tree.owners.push(owner);
             if builder.tree.entries.len() > MAXIMUM_ENTRIES {
                 return Err(Error::TooManyItems);
             }
@@ -317,8 +322,9 @@ impl Tree {
 }
 
 impl Builder<'_> {
-    /// Adds a record. A record that only describes the root has no effect.
-    fn add(&mut self, index: usize) {
+    /// Adds a record, and returns its item. A record that only describes the root has no
+    /// effect.
+    fn add(&mut self, index: usize) -> Option<EntryId> {
         let (record, encoding) = (&self.records[index], self.encoding);
         let mut path = record.name.decode(encoding);
         // Some old programs for Windows write their own separator.
@@ -359,16 +365,12 @@ impl Builder<'_> {
             Some((name, folders)) => Ok(Some((*name, self.folder(folders)?))),
         });
         match position {
-            Ok(None) => {}
+            Ok(None) => None,
             Ok(Some((name, parent))) if kind == EntryKind::HardLink => {
-                self.insert_hard_link(entry, name, parent, &path);
+                Some(self.insert_hard_link(entry, name, parent, &path))
             }
-            Ok(Some((name, parent))) => {
-                self.insert(entry, name, parent, &path);
-            }
-            Err(refusal) => {
-                self.refuse(entry, &path, refusal);
-            }
+            Ok(Some((name, parent))) => Some(self.insert(entry, name, parent, &path)),
+            Err(refusal) => Some(self.refuse(entry, &path, refusal)),
         }
     }
 
@@ -497,7 +499,13 @@ impl Builder<'_> {
 
     /// Adds a hard link, and notes which file it shares. A later record with the path
     /// of the file does not change the link.
-    fn insert_hard_link(&mut self, entry: Entry, name: &str, parent: Option<EntryId>, path: &str) {
+    fn insert_hard_link(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        parent: Option<EntryId>,
+        path: &str,
+    ) -> EntryId {
         let target = self.target(entry.record).ok();
         let file = target.and_then(|id| match self.tree.get(id).kind {
             EntryKind::File => self.tree.get(id).record,
@@ -513,14 +521,17 @@ impl Builder<'_> {
             }
         }
         // GNU tar writes a link to itself if the user names a file twice.
-        if target.is_some() && self.is_link_to_itself(entry.record) {
-            return;
+        if let Some(target) = target
+            && self.is_link_to_itself(entry.record)
+        {
+            return target;
         }
         let id = self.insert(entry, name, parent, path);
         match file {
             Some(file) => self.links.insert(id, file),
             None => self.links.remove(&id),
         };
+        id
     }
 
     /// Finds the data of each hard link.

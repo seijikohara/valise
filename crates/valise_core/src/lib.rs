@@ -19,8 +19,11 @@
 //! 6. [`Archive::verify`] finds damaged items.
 //! 7. [`survey`] shows the size and the unsuitable names of a new archive, and
 //!    [`create()`] writes it. The [`Trash`] in the options receives a replaced archive.
-//! 8. [`recover`] cleans up after a crash. Pass the same folder in the options of the
-//!    extraction and of the creation.
+//! 8. [`Changes`] collect the additions, the new names, and the removals for an archive.
+//!    [`Changes::save`] writes them. [`Archive::check_changeable`] tells the reason if the
+//!    archive cannot change.
+//! 9. [`recover`] cleans up after a crash. Pass the same folder in the options of all
+//!    operations.
 //!
 //! The text of each [`Error`] tells the user what happened and what to do.
 //!
@@ -43,6 +46,7 @@
 mod archive;
 mod control;
 mod create;
+mod edit;
 mod encoding;
 mod error;
 mod extract;
@@ -60,6 +64,7 @@ pub use create::{
     CreateFormat, CreateOptions, Creation, DEVELOPER_EXCLUSIONS, Level, MAC_EXCLUSIONS, NameIssue,
     NameProblem, Survey, create, survey,
 };
+pub use edit::{Addition, Changes, EditOptions};
 pub use encoding::{NameEncoding, decode_text, detect_encoding};
 pub use error::Error;
 pub use extract::{

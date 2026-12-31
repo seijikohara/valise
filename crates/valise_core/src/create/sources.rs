@@ -13,6 +13,7 @@ use jiff::Timestamp;
 use super::CreateOptions;
 use crate::{
     Control, Error,
+    edit::plan::{Description, FILE, FOLDER, LINK},
     files::{identity, numbered},
     format::permissions,
     tree::to_nfc,
@@ -58,6 +59,20 @@ impl Source {
             SourceKind::Symlink(target) => target.len() as u64,
         }
     }
+
+    /// Describes the item for the check of a changed archive.
+    pub fn description(&self) -> Description {
+        let kind = match self.kind {
+            SourceKind::File { .. } => FILE,
+            SourceKind::Folder => FOLDER,
+            SourceKind::Symlink(_) => LINK,
+        };
+        (
+            to_nfc(Cow::Borrowed(&self.name)),
+            kind,
+            (kind == FILE).then(|| self.size()),
+        )
+    }
 }
 
 /// The items for a new archive.
@@ -81,12 +96,22 @@ impl Sources {
         outputs: &[PathBuf],
         control: &Control,
     ) -> Result<Self, Error> {
+        let items = top_items(paths, options.converts_names);
+        Self::collect(items, options, outputs, control)
+    }
+
+    /// Finds the items in `rest` and their content. See [`Self::find`].
+    pub fn collect(
+        mut rest: Vec<FoundItem>,
+        options: &CreateOptions,
+        outputs: &[PathBuf],
+        control: &Control,
+    ) -> Result<Self, Error> {
         let outputs: HashSet<(u64, u64)> = outputs
             .iter()
             .filter_map(|path| Some(identity(&path.symlink_metadata().ok()?)))
             .collect();
         let mut sources = Self::default();
-        let mut rest = top_items(paths, options.converts_names);
         rest.reverse();
         while let Some(FoundItem {
             path,
@@ -152,12 +177,12 @@ impl Sources {
 
 /// An item on the disk with its name in the archive.
 #[derive(Debug, PartialEq, Eq)]
-struct FoundItem {
-    path: PathBuf,
+pub struct FoundItem {
+    pub path: PathBuf,
     /// The name on the disk.
-    original: String,
+    pub original: String,
     /// The path in the archive.
-    name: String,
+    pub name: String,
 }
 
 /// Returns the selected items without duplicates.

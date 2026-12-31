@@ -31,6 +31,12 @@ const LARGE_FILE: u64 = 4_000_000_000;
 /// Writes an archive, and returns the output.
 pub fn write<W: Write + Seek>(job: &Job<'_>, output: W) -> Result<W, Error> {
     let mut writer = ZipWriter::new(output);
+    add(job, &mut writer)?;
+    writer.finish().map_err(|error| to_error(job, error))
+}
+
+/// Adds all items to an archive.
+pub fn add<W: Write + Seek>(job: &Job<'_>, writer: &mut ZipWriter<W>) -> Result<(), Error> {
     let mut rest = job.sources;
     while !rest.is_empty() {
         // The crate can encrypt only in one thread.
@@ -41,13 +47,13 @@ pub fn write<W: Write + Seek>(job: &Job<'_>, output: W) -> Result<W, Error> {
         if length > 0 {
             let (batch, others) = rest.split_at(length);
             rest = others;
-            write_batch(job, &mut writer, batch)?;
+            write_batch(job, writer, batch)?;
         } else {
-            write_one(job, &mut writer, &rest[0])?;
+            write_one(job, writer, &rest[0])?;
             rest = &rest[1..];
         }
     }
-    writer.finish().map_err(|error| to_error(job, error))
+    Ok(())
 }
 
 /// Returns the number of small files at the start.
@@ -218,6 +224,6 @@ fn dos_time(time: Timestamp) -> DateTime {
         .unwrap_or_default()
 }
 
-fn to_error(job: &Job<'_>, error: ZipError) -> Error {
+pub fn to_error(job: &Job<'_>, error: ZipError) -> Error {
     job.fail(error.into())
 }

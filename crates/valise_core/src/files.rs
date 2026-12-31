@@ -10,12 +10,17 @@ use std::{
 };
 
 use rustix::{
-    fs::{CWD, RenameFlags},
+    fs::{CWD, RenameFlags, XattrFlags, getxattr, listxattr, setxattr},
     io::Errno,
 };
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::{Error, error::sentence, staging::Staging};
+
+/// The extended attribute of a file from the internet.
+const QUARANTINE: &[u8] = b"com.apple.quarantine";
+/// The first size of the buffer for an extended attribute, in bytes. Most ones are smaller.
+const ATTRIBUTE_BUFFER: usize = 4096;
 
 /// Moves an item to the trash. This crate calls no function of macOS, so the caller
 /// passes it.
@@ -136,6 +141,51 @@ impl Drop for Moves<'_> {
                 // The hidden folder contains a file of the user.
                 self.staging.keep();
                 log::error!("cannot move {} back: {error}", to.display());
+            }
+        }
+    }
+}
+
+/// Gives a file the permissions and the extended attributes of another one. The attributes
+/// contain the Finder tags, and also the note that the file comes from the internet.
+pub fn copy_attributes(from: &Path, to: &Path) -> Result<(), Error> {
+    let metadata = from.metadata().map_err(Error::file(from))?;
+    fs::set_permissions(to, metadata.permissions()).map_err(Error::file(to))?;
+    let mut names = Vec::new();
+    // Some volumes have no extended attributes.
+    if read_all(&mut names, |buffer| listxattr(from, buffer)).is_err() {
+        return Ok(());
+    }
+    for name in names
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        let mut value = Vec::new();
+        let result = read_all(&mut value, |buffer| getxattr(from, name, buffer))
+            .and_then(|()| setxattr(to, name, &value, XattrFlags::empty()));
+        match result {
+            // The extraction would no longer mark the files.
+            Err(error) if name == QUARANTINE => return Err(Error::file(to)(error.into())),
+            // macOS writes some attributes only itself.
+            Err(error) => log::info!("cannot copy an attribute: {error}"),
+            Ok(()) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Calls `read` with a larger buffer until the whole value fits.
+fn read_all(
+    value: &mut Vec<u8>,
+    mut read: impl FnMut(&mut [u8]) -> rustix::io::Result<usize>,
+) -> rustix::io::Result<()> {
+    value.resize(ATTRIBUTE_BUFFER, 0);
+    loop {
+        match read(value) {
+            Err(Errno::RANGE) => value.resize(value.len() * 2, 0),
+            result => {
+                value.truncate(result?);
+                return Ok(());
             }
         }
     }
