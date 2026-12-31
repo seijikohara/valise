@@ -1,11 +1,14 @@
 # Contribute to Valise
 
-This document is for Rust developers who want to change Valise.
+The document is for Rust developers who want to change Valise.
+
+- **Language:** Valise is a native macOS app, written in Rust.
+- **User interface:** [GPUI](https://gpui.rs) draws the windows on the GPU.
+- **Data:** The app keeps the settings, the paths of the recent archives, and the size of the window in the user defaults of macOS.
 
 ## Build from source
 
-You need [rustup](https://rustup.rs) and the Xcode Command Line Tools.
-`rust-toolchain.toml` selects the Rust version.
+You need [rustup](https://rustup.rs) and the Xcode Command Line Tools. `rust-toolchain.toml` selects the Rust version.
 
 | Task | Command |
 | --- | --- |
@@ -18,37 +21,67 @@ You need [rustup](https://rustup.rs) and the Xcode Command Line Tools.
 | Render the images of the documentation | `cargo run -p valise --example screenshots -- docs/images` |
 | Measure the core with your own files | `cargo run --release -p valise_core --example measure -- <folder or archive>...` |
 
-A build on your own Mac needs no approval.
-If the build fails with `xcrun: error: invalid active developer path`, run `xcode-select --install`.
+- **Approval:** A build on your own Mac needs no approval.
+- **Missing tools:** If the build fails with `xcrun: error: invalid active developer path`, run `xcode-select --install`.
+- **Images:** The example `screenshots` draws windows with invented archives, and shows no window on the display.
+- **Other states of the windows:** To draw the other states also, add `--all`. Select another folder for the additional images, such as `target/screenshots`.
 
-`cargo run` starts the app without an app bundle. The app then cannot receive files from the Finder, offer services, or become a default app.
-To test these functions, build the bundle, and move it to the **Applications** folder.
+With `cargo run`, the app has no bundle. The following functions work only in the app bundle:
 
-The example `screenshots` draws windows with invented archives, and shows no window on the display.
-Add `--all` to draw the other states of the windows too. Use another folder for them, such as `target/screenshots`.
+- The files that the Finder sends to Valise
+- The services
+- The change of the default apps
+
+To test the functions, build the bundle, and move the bundle to the **Applications** folder.
 
 ## Source code
 
+The workspace has four crates:
+
+| Crate | Content | Rule |
+| --- | --- | --- |
+| `crates/valise_libarchive` | A safe interface to the libarchive of macOS | `unsafe` code only for the calls to libarchive |
+| `crates/valise_core` | The functions that read, test, extract, change, and create archives | No `unsafe` code, and no dependency on GPUI |
+| `crates/valise_macos` | The calls to macOS: services, drag to the Finder, default apps, user defaults, Trash, and metadata of the Mac. The crate also finds a running instance, and asks before the app quits. | All other `unsafe` code, and no dependency on GPUI |
+| `crates/valise` | The app: windows, menus, and settings | Calls to macOS only through `valise_macos` |
+
+An extraction writes to a hidden folder first:
+
+```mermaid
+flowchart TD
+    hidden["staging.rs creates a hidden folder in the target folder"]
+    write["extract.rs creates the folders and then the files. safety.rs refuses dangerous paths."]
+    links["extract.rs creates the links, and removes each link that leads out of the folder"]
+    restore["extract.rs restores the times, the permissions, and the metadata of the Mac"]
+    move["The existing items move to the hidden folder, and the extracted items take their place"]
+    trash{"Does the Trash accept the existing items?"}
+    finish["The hidden folder disappears"]
+    back["All items move back, and the app shows the reason or asks before a deletion"]
+    hidden --> write --> links --> restore --> move --> trash
+    trash -- Yes --> finish
+    trash -- No --> back
+```
+
+A change of an archive also writes to a hidden folder, and ends with the same last steps.
+
+### Files outside the crates
+
 | Path | Content |
 | --- | --- |
-| `crates/valise_libarchive` | A safe interface to the libarchive of macOS |
-| `crates/valise_core` | Reads, tests, extracts, changes, and creates archives. It contains no `unsafe` code and does not depend on GPUI. |
-| `crates/valise_macos` | The calls to macOS: services, drag to the Finder, default apps, settings, Trash, metadata of the Mac, the single running app, and the question before the app quits. It does not depend on GPUI. |
-| `crates/valise` | The app: windows, menus, and settings |
 | `resources/Info.plist` | Declares the types of archives and the services |
 | `script/bundle` | Creates and signs the app bundle |
 | `script/third-party-licenses` | Collects the licenses of the dependencies for the app bundle |
 | `.github/workflows/ci.yml` | Checks each pull request and each commit on `develop` |
-| `.github/workflows/build.yml` | Tests a commit and builds the app bundle for the next two workflows |
+| `.github/workflows/build.yml` | Tests a commit and builds the app bundle for the workflows `nightly.yml` and `release.yml` |
 | `.github/workflows/nightly.yml` | Replaces the nightly build |
 | `.github/workflows/release.yml` | Publishes a release |
 
-These modules contain the most important decisions:
+### Modules
 
 | Module | Content |
 | --- | --- |
 | `valise_core/src/archive.rs` | Contains `Archive`, the entry point for reading |
-| `valise_core/src/extract.rs` | Writes the files to a hidden folder, and moves them to their place at the end |
+| `valise_core/src/extract.rs` | Writes the files to a hidden folder, and moves the files to their place at the end |
 | `valise_core/src/safety.rs` | Decides which paths and links Valise refuses |
 | `valise_core/src/staging.rs` | Creates the hidden folders, and moves replaced items back after a crash |
 | `valise_core/src/mac_metadata.rs` | Finds and names the items with Finder tags and other metadata of the Mac |
@@ -56,51 +89,47 @@ These modules contain the most important decisions:
 | `valise_core/src/volumes.rs` | Finds and joins the parts of a split archive |
 | `valise_core/src/format` | Reads each format |
 | `valise_core/src/create` | Creates each format, splits archives, and checks the names for Windows |
-| `valise_core/src/edit` | Collects the changes of an archive, writes them to a separate file, and checks the file before the replacement |
+| `valise_core/src/edit` | Collects the changes of an archive, writes the changes to a separate file, and checks the file before the replacement |
 | `valise/src/windows.rs` | Decides which window opens for a file |
-| `valise/src/work.rs` | Runs long operations outside of the main thread, and asks before a window closes during an operation or with unsaved changes |
+| `valise/src/work.rs` | Runs long operations outside the main thread, and asks before a window closes during an operation or with unsaved changes |
 | `valise/src/desktop.rs` | Separates the windows from macOS, so the tests can replace macOS |
 | `valise/src/model` | Holds the state of the windows |
 | `valise/src/ui` | Draws the windows |
 
 ### Libraries for the formats
 
-| Library | Formats |
+| Library | Formats that the library reads |
 | --- | --- |
 | The crate `zip` | ZIP |
 | The crate `sevenz-rust2` | 7z |
 | `/usr/lib/libarchive.2.dylib`, a part of macOS | All other formats |
 
-Valise uses the libarchive of macOS instead of its own copy.
-Archives are untrusted input, so security fixes for their readers are important.
-Apple delivers these fixes with the updates of macOS, without a new release of Valise.
-
-This decision has two effects:
-
-- The SDK contains no header for this library. `valise_libarchive/src/ffi.rs` declares the functions that Valise uses.
-- The library of macOS has no support for Zstandard and LZ4. `valise_core` decodes both with Rust crates first.
+- **Security:** Archives are untrusted input, so security fixes for the readers are important. Valise uses the libarchive of macOS, because Apple delivers the fixes with the updates of macOS. A fix then needs no release of Valise.
+- **No header:** The SDK contains no header for libarchive. `valise_libarchive/src/ffi.rs` declares the functions that Valise uses.
+- **Zstandard and LZ4:** The libarchive of macOS does not support the two compressions. `valise_core` decodes both with Rust crates before libarchive reads the data.
 
 ### Rules for a change
 
-- **No `unsafe` code in the core:** `valise_core` forbids it. Add a call to macOS to `valise_macos`.
-- **No write outside of the target folder:** Each path from an archive goes through `safety.rs`. Never write through a symbolic link.
+- **No `unsafe` code in the core:** `valise_core` forbids `unsafe` code. Add a call to macOS to `valise_macos`.
+- **A reason for each `unsafe` block:** Describe in a `SAFETY` comment why the call is correct.
+- **No write outside the target folder:** Each path from an archive goes through `safety.rs`. Never write through a symbolic link.
 - **No unfinished files:** Write to a hidden folder or a temporary file first. An error or a stop leaves nothing in the target folder.
-- **No replacement without a question:** Ask the user before you replace or delete an item. An extraction, a creation, or a change of an archive moves the replaced items to the Trash as its last step. If the Trash refuses them, ask again before you delete them.
+- **No replacement without a question:** Ask the user before you replace or delete an item.
+- **Trash as the last step:** An extraction, a creation, or a change of an archive moves the replaced items to the Trash as its last step. If the volume has no Trash, ask again before you delete the items.
 - **No saved password:** Never write a password to a file, a setting, or the log.
 - **No network:** The app opens no connection itself.
 - **One list of types:** `FILE_TYPES` in `model/file_types.rs`, `ARCHIVES` in `model/kind.rs`, and `Info.plist` must agree.
-- **One name for each service:** `Info.plist` and `valise_macos/src/services.rs` must agree. A test compares them.
+- **One name for each service:** `Info.plist` and `valise_macos/src/services.rs` must agree. A test compares the names.
 - **An attack in the tests:** If you change a rule for paths or links, add a malicious archive to `valise_core/tests/integration/attacks.rs`.
-- **No change to the Mac of the developer:** The tests write only to temporary folders and to their own user defaults. They change no default app.
+- **No change to the Mac of the developer:** The tests write only to temporary folders and to their own user defaults. The tests change no default app.
 - **A next step in each error:** Describe the cause in plain words, and tell the user what to do.
 - **Invented names in tests and images:** Never add real names, paths, or archives of your Mac to the repository.
-- **A reason for each `unsafe` block:** Describe in a `SAFETY` comment why the call is correct.
 
-[The description of the test archives](crates/valise_core/tests/fixtures/README.md) lists their origin and their licenses.
+The [description of the test archives](crates/valise_core/tests/fixtures/README.md) lists the origin and the license of each test archive.
 
 ### Test by hand
 
-The automated tests replace the Finder and the other apps. Test these functions by hand in an app bundle:
+The automated tests replace the Finder and the other apps. Test the following functions by hand in an app bundle:
 
 - The drag of files from the list to the Finder
 - The services **Extract with Valise** and **Compress with Valise**
