@@ -43,7 +43,8 @@ use super::{
 use crate::{
     actions::{
         AddFiles, DiscardChanges, Extract, ExtractTo, Find, Reload, RemoveItems, RenameItem,
-        RevertItems, SaveChanges, ShowInFinder, TestArchive, ToggleMacMetadata,
+        RevertItems, SaveChanges, SelectNext, SelectPrevious, ShowInFinder, TestArchive,
+        ToggleMacMetadata,
     },
     assets::IconName,
     desktop, format,
@@ -678,6 +679,12 @@ impl Render for ArchiveView {
         let frame = if self.listing().is_some() {
             self.add_change_commands(frame, cx)
                 .on_action(cx.listener(Self::focus_search))
+                .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                    this.step_from_window(1, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                    this.step_from_window(-1, window, cx);
+                }))
                 .on_action(cx.listener(|this, _: &Extract, window, cx| {
                     this.extract(false, window, cx);
                 }))

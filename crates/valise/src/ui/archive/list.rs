@@ -224,6 +224,22 @@ impl ArchiveView {
         self.scroll_to_cursor();
     }
 
+    /// Moves the focus from the window to the list, and selects a row. The arrow keys of
+    /// all other elements keep their meaning.
+    pub(super) fn step_from_window(
+        &mut self,
+        distance: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.focus.is_focused(window) && !self.list.rows.is_empty() {
+            self.list.focus.focus(window, cx);
+            self.step(distance, false, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn scroll_to_cursor(&self) {
         if let Some(position) = self.cursor_position() {
             self.list

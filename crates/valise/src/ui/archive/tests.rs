@@ -750,3 +750,34 @@ fn the_list_keeps_the_focus_during_a_reload(cx: &mut TestAppContext) {
     window.press("down");
     assert_eq!(window.rows(), ["trip", "photos*", "plan.txt"]);
 }
+
+#[gpui_kit::test]
+fn the_arrows_start_in_the_list_after_the_password(cx: &mut TestAppContext) {
+    for key in ["down", "up"] {
+        let mut window = open_file(fixture("encrypted-names.7z"), cx);
+        window.input("12345678");
+        window.press("enter");
+        window.press(key);
+        assert_eq!(window.rows(), ["bar.txt*"], "{key}");
+        assert_eq!(window.focused_role().as_deref(), Some("List"), "{key}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_arrows_stay_in_a_field(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.press("end");
+    for field in ["f2", "cmd-f"] {
+        window.press(field);
+        window.press("up down up");
+        assert_eq!(
+            window.focused_role().as_deref(),
+            Some("TextInput"),
+            "{field}"
+        );
+        assert_eq!(window.rows(), ["trip", "photos", "plan.txt*"], "{field}");
+        window.press("escape");
+        window.cx.executor().advance_clock(Duration::from_secs(1));
+        window.settle();
+    }
+}

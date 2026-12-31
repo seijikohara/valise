@@ -145,6 +145,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-cmd-p", ToggleDetails, window),
         KeyBinding::new("shift-cmd-.", ToggleMacMetadata, window),
         KeyBinding::new("cmd-k", ShowCommands, window),
+        // The arrow keys lead to the list of an archive if no element has the focus.
+        KeyBinding::new("down", SelectNext, window),
+        KeyBinding::new("up", SelectPrevious, window),
     ]);
 
     let list = Some(LIST_CONTEXT);
