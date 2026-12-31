@@ -41,7 +41,7 @@ use crate::{
     desktop, format,
     model::{Band, ExtractJob, Listing, Row, Sort, Step, extraction::destination},
     settings::Settings,
-    theme::{BODY, TITLE},
+    theme::{BODY, TITLE, scaled},
     windows,
     work::Work,
 };
@@ -573,7 +573,7 @@ fn render_locked(form: &Entity<PasswordForm>, cx: &App) -> AnyElement {
                 .font_semibold()
                 .child("The names in this archive are encrypted"),
         )
-        .child(div().w(px(360.)).text_size(BODY).child(form.clone()))
+        .child(div().w(scaled(360.)).text_size(BODY).child(form.clone()))
         .into_any_element()
 }
 

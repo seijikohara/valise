@@ -397,6 +397,9 @@ Press <kbd>⌘,</kbd> to open the settings. Each change applies at once.
 | **Extract to** | **Same folder** | **Same folder** uses the folder of the archive. **Ask each time** lets you select a folder. **One folder** always uses the folder that you select with **Change…**. |
 | **Move the archive to the Trash** | Off | Moves the archive with all its parts to the Trash after the extraction |
 | **Show the new items in the Finder** | Off | Opens the Finder after the extraction |
+| **Text size** | 100% | **−** and **+** select one of nine sizes from 75% to 137%. **Reset** selects 100%. |
+
+The text size applies to all windows. The keys <kbd>⌘+</kbd>, <kbd>⌘−</kbd>, and <kbd>⌘0</kbd> also change it.
 
 Valise moves an archive to the Trash only if it extracted everything.
 If the archive cannot move to the Trash, a message shows the reason.
@@ -484,6 +487,8 @@ Do not attach an archive with private files.
 | Find a file | <kbd>⌘F</kbd> |
 | Show or hide the details | <kbd>⌥⌘P</kbd> |
 | Show or hide the metadata of the Mac | <kbd>⇧⌘.</kbd> |
+| Make the text larger or smaller | <kbd>⌘+</kbd>, <kbd>⌘−</kbd> |
+| Use the original text size | <kbd>⌘0</kbd> |
 | Find a command or a recent archive | <kbd>⌘K</kbd> |
 | Open the settings | <kbd>⌘,</kbd> |
 | Close the window | <kbd>⌘W</kbd> |

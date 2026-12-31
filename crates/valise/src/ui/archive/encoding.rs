@@ -27,8 +27,8 @@ use crate::{
     assets::IconName,
     format,
     model::{Band, Listing},
-    theme::BODY,
-    ui::elements::caption,
+    theme::{BODY, scaled},
+    ui::{dialogs::dialog_width, elements::caption},
     work::Work,
 };
 
@@ -123,6 +123,7 @@ impl ArchiveView {
             &SelectEncoding,
             Some(WINDOW_CONTEXT),
         );
+        let width = dialog_width(WIDTH, window);
         let height = f32::from(window.viewport_size().height) - MARGIN;
         let view = cx.entity();
         let menu = Popover::new("encodings")
@@ -133,10 +134,10 @@ impl ArchiveView {
                 this.shows_encodings = *is_open;
                 cx.notify();
             }))
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
                 let rows = NameEncoding::ALL.into_iter().enumerate();
                 v_flex()
-                    .w(px(WIDTH))
+                    .w(width)
                     .gap_1()
                     .child(
                         v_flex()
@@ -158,7 +159,7 @@ impl ArchiveView {
                             .id("encoding-rows")
                             .role(Role::RadioGroup)
                             .aria_label("Encodings")
-                            .max_h(px(height.min(MAX_HEIGHT)))
+                            .max_h(px(height).min(scaled(MAX_HEIGHT).to_pixels(window.rem_size())))
                             .overflow_y_scroll()
                             .children(rows.map(|(index, encoding)| {
                                 let names = archive.sample_names(encoding, SAMPLES);

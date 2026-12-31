@@ -15,7 +15,7 @@ use super::{ArchiveView, Loaded};
 use crate::{
     format,
     model::{Content, band::Segment},
-    theme::{CAPTION, content_color, content_text},
+    theme::{CAPTION, content_color, content_text, scaled, text_scale},
     ui::elements::caption,
 };
 
@@ -36,7 +36,8 @@ impl ArchiveView {
     ) -> Option<impl IntoElement + use<>> {
         let band = content.band.as_ref()?;
         let width = f32::from(window.viewport_size().width) - 2. * MARGIN;
-        let segments = band.segments(width);
+        // Larger text needs wider segments for the names.
+        let segments = band.segments(width / text_scale(cx));
         let last = segments.len().saturating_sub(1);
         let segments: Vec<_> = segments
             .into_iter()
@@ -65,11 +66,11 @@ impl ArchiveView {
                         .id("band")
                         .role(Role::Group)
                         .aria_label("The items by size")
-                        .h(px(HEIGHT))
+                        .h(scaled(HEIGHT))
                         .w_full()
                         .children(segments),
                 )
-                .child(h_flex().w_full().gap_4().overflow_hidden().children(shares)),
+                .child(h_flex().w_full().flex_wrap().gap_x_4().children(shares)),
         )
     }
 
@@ -108,7 +109,7 @@ impl ArchiveView {
             .role(Role::Button)
             .aria_label(description.clone())
             .flex_none()
-            .w(px(width))
+            .w(scaled(width))
             .h_full()
             .pr(px(gap))
             .child(

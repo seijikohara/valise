@@ -216,6 +216,25 @@ pub fn japanese(home: &Path) -> Result<PathBuf> {
     Ok(archive)
 }
 
+/// Creates an archive whose names are longer than the columns of the window.
+pub fn long_names(home: &Path) -> Result<PathBuf> {
+    let name = "All photos of the long walk from Fushimi Inari to the bamboo grove";
+    let archive = home.join(format!("Downloads/{name}.zip"));
+    let files = [
+        (format!("{name}/{name}, first day.jpg"), photo(0.33)?),
+        (format!("{name}/{name}, plan.pdf"), noise(96_000, &mut 5)),
+        (format!("{name}/{name}.gpx"), noise(48_000, &mut 6)),
+        (format!("{name}/{name}.apk"), noise(52_000, &mut 7)),
+        (format!("{name}/{name}.bin"), noise(41_000, &mut 8)),
+    ];
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|(name, data)| (name.into_bytes(), data))
+        .collect();
+    write(&archive, &zip(&files)?, 1)?;
+    Ok(archive)
+}
+
 /// Returns a ZIP file without compression. The names have no Unicode mark.
 fn zip(files: &[(Vec<u8>, Vec<u8>)]) -> Result<Vec<u8>> {
     let mut content = Vec::new();

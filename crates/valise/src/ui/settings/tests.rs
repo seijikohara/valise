@@ -5,7 +5,11 @@ use std::path::PathBuf;
 use gpui_kit::TestAppContext;
 
 use super::*;
-use crate::{desktop::Desktop as _, testing::TestWindow, ui::start::StartView};
+use crate::{
+    desktop::Desktop as _,
+    testing::TestWindow,
+    ui::start::{self, StartView},
+};
 
 fn open_settings(cx: &mut TestAppContext) -> TestWindow<StartView> {
     let mut window = TestWindow::open(Values::default(), cx, StartView::new);
@@ -43,6 +47,50 @@ fn every_change_applies_at_once(cx: &mut TestAppContext) {
     assert_eq!(values(&window), expected);
     window.click("done");
     assert!(!window.has_dialog());
+}
+
+#[gpui_kit::test]
+fn the_text_size_has_keys_and_buttons(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(Values::default(), cx, StartView::new);
+    let size = |window: &TestWindow<StartView>| window.read(|_, cx| Settings::get(cx).text_size);
+    let rem = |window: &mut TestWindow<StartView>| window.cx.update(|window, _| window.rem_size());
+    let width = |window: &mut TestWindow<StartView>| {
+        window.cx.update(|window, _| window.viewport_size().width)
+    };
+    let expected = |size: u8| start::window_size(f32::from(size) / 16.).width;
+    let original = size(&window);
+    window.press("cmd-=");
+    assert!(size(&window) > original);
+    assert_eq!(rem(&mut window), px(f32::from(size(&window))));
+    // The size of the window is fixed, so it follows the text.
+    assert_eq!(width(&mut window), expected(size(&window)));
+    window.press("cmd-+ cmd-0");
+    assert_eq!(size(&window), original);
+    assert_eq!(width(&mut window), start::WINDOW_SIZE.width);
+    window.press("cmd--");
+    assert!(size(&window) < original);
+
+    window.press("cmd-,");
+    window.click("larger-text");
+    assert_eq!(size(&window), original);
+    window.click("larger-text");
+    window.click("reset-text");
+    window.click("smaller-text");
+    assert!(size(&window) < original);
+    // The keys also work in front of the window.
+    window.press("cmd-0");
+    assert_eq!(size(&window), original);
+}
+
+#[gpui_kit::test]
+fn the_app_starts_with_the_saved_text_size(cx: &mut TestAppContext) {
+    let values = Values {
+        text_size: 20,
+        ..Values::default()
+    };
+    let mut window = TestWindow::open(values, cx, StartView::new);
+    let size = window.cx.update(|window, _| window.rem_size());
+    assert_eq!(size, px(20.));
 }
 
 #[gpui_kit::test]

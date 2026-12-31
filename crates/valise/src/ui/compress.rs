@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas,
     component::{
         ActiveTheme as _, Disableable as _, Icon, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -35,7 +35,7 @@ use crate::{
     desktop, format,
     model::compression::Form,
     settings::Settings,
-    theme::{BODY, TITLE, TITLE_BAR_HEIGHT},
+    theme::{BODY, TITLE, TITLE_BAR_HEIGHT, scaled},
     windows,
     work::Work,
 };
@@ -56,8 +56,8 @@ pub struct CompressView {
     /// What the archive will contain. `None` means that the app still counts.
     survey: Option<Result<Survey, Error>>,
     state: State,
-    /// The height of the content in the last drawing.
-    height: Pixels,
+    /// The size of the window for the content in the last drawing.
+    size: Size<Pixels>,
     _surveying: Option<Work>,
     _subscriptions: Vec<Subscription>,
 }
@@ -123,7 +123,7 @@ impl CompressView {
             inputs,
             survey: None,
             state: State::Editing { error: None },
-            height: px(INITIAL_HEIGHT),
+            size: size(px(WIDTH), px(INITIAL_HEIGHT)),
             _surveying: None,
             _subscriptions: subscriptions,
         };
@@ -422,17 +422,19 @@ impl CompressView {
             )
     }
 
-    /// Gives the window the height of its content.
+    /// Gives the window the size of its content.
     fn fit(&mut self, height: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let screen = window
             .display(cx)
             .map_or(px(f32::MAX), |display| display.bounds().size.height);
         let height = height.min(screen - px(SCREEN_MARGIN)).ceil();
-        if height == self.height {
+        let width = scaled(WIDTH).to_pixels(window.rem_size());
+        let size = size(width, height);
+        if size == self.size {
             return;
         }
-        self.height = height;
-        window.resize(size(px(WIDTH), height));
+        self.size = size;
+        window.resize(size);
     }
 }
 

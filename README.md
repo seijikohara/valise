@@ -158,7 +158,6 @@ The values come from a release build on December 31, 2026. These conditions appl
 - **Replaced items:** An extraction replaces an item only if the item can move to the Trash. Some volumes, such as network volumes, have no Trash.
 - **Replaced archives:** A new archive replaces an existing one at once. The existing archive does not move to the Trash.
 - **Functions without a test by hand:** Only automated tests cover the drag to the Finder, the services, and the change of the default apps.
-- **Text size:** You cannot change the size of the text.
 - **Languages:** The app is available only in English.
 
 ## Prior art

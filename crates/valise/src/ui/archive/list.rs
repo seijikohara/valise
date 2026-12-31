@@ -28,7 +28,7 @@ use crate::{
     assets::IconName,
     format,
     model::{Column, Content, Listing, Row},
-    theme::{BODY, CAPTION, content_color},
+    theme::{BODY, CAPTION, content_color, scaled, text_scale},
     ui::elements::{Placeholder, caption, equal_digits},
 };
 
@@ -50,7 +50,7 @@ const BY_IMPORTANCE: [Column; 4] = [
     Column::Compressed,
 ];
 
-/// Returns the width of a column in pixels.
+/// Returns the width of a column for [`scaled`].
 fn width(column: Column) -> f32 {
     match column {
         Column::Name => NAME_WIDTH,
@@ -126,7 +126,8 @@ impl ArchiveView {
             .iter()
             .any(|id| listing.compressed(*id).is_some());
         let available = f32::from(window.viewport_size().width) - Self::details_width(cx);
-        let columns = columns(available, has_compressed);
+        // Larger text needs wider columns.
+        let columns = columns(available / text_scale(cx), has_compressed);
         let count = self.list.rows.len();
         let content = content.clone();
         let rows = {
@@ -415,7 +416,7 @@ impl ArchiveView {
             .role(Role::ListItem)
             .aria_label(label)
             .aria_selected(is_selected)
-            .h(px(ROW_HEIGHT))
+            .h(scaled(ROW_HEIGHT))
             .w_full()
             .px(px(PADDING))
             .text_size(BODY)
@@ -469,7 +470,7 @@ fn cell(column: Column) -> Div {
     if column == Column::Name {
         cell.flex_1().min_w_0()
     } else {
-        cell.flex_none().w(px(width(column))).pl_3()
+        cell.flex_none().w(scaled(width(column))).pl_3()
     }
 }
 

@@ -32,7 +32,7 @@ use crate::{
     desktop, format,
     model::{ExtractJob, Step, extraction::destination},
     settings::Settings,
-    theme::{BODY, TITLE_BAR_HEIGHT},
+    theme::{BODY, TITLE_BAR_HEIGHT, scaled, text_scale},
     windows,
     work::Work,
 };
@@ -51,7 +51,7 @@ const MIN_HEIGHT: f32 = 260.;
 pub struct ExtractView {
     focus: FocusHandle,
     rows: Vec<Row>,
-    _appearance: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 struct Row {
@@ -94,12 +94,13 @@ impl State {
     }
 }
 
-/// Returns the size of the window for a number of archives.
-pub fn window_size(count: usize) -> Size<gpui_kit::Pixels> {
+/// Returns the size of the window for a number of archives. `scale` is the result of
+/// [`text_scale`].
+pub fn window_size(count: usize, scale: f32) -> Size<gpui_kit::Pixels> {
     #[expect(clippy::cast_precision_loss, reason = "the number is small")]
     let rows = count.min(VISIBLE_ROWS) as f32 * ROW_HEIGHT;
-    let height = f32::from(TITLE_BAR_HEIGHT) + rows + FOOTER_HEIGHT;
-    size(px(WIDTH), px(height.max(MIN_HEIGHT)))
+    let height = f32::from(TITLE_BAR_HEIGHT) + (rows + FOOTER_HEIGHT) * scale;
+    size(px(WIDTH * scale), px(height.max(MIN_HEIGHT * scale)))
 }
 
 impl ExtractView {
@@ -109,7 +110,12 @@ impl ExtractView {
         let mut view = Self {
             focus,
             rows: Vec::new(),
-            _appearance: windows::follow_appearance(window, cx),
+            _subscriptions: [
+                windows::follow_appearance(window, cx),
+                windows::follow_text_size(window, cx, |this: &Self, scale| {
+                    window_size(this.rows.len(), scale)
+                }),
+            ],
         };
         view.add(paths, window, cx);
         view
@@ -129,7 +135,7 @@ impl ExtractView {
                 });
             }
         }
-        window.resize(window_size(self.rows.len()));
+        window.resize(window_size(self.rows.len(), text_scale(cx)));
         self.proceed(window, cx);
     }
 
@@ -417,7 +423,7 @@ impl ExtractView {
             .id(("extraction", position))
             .role(Role::ListItem)
             .aria_label(name)
-            .h(px(ROW_HEIGHT))
+            .h(scaled(ROW_HEIGHT))
             .w_full()
             .gap_3()
             .px_4()
@@ -480,7 +486,7 @@ impl Render for ExtractView {
                 this.child(
                     h_flex()
                         .flex_none()
-                        .h(px(FOOTER_HEIGHT))
+                        .h(scaled(FOOTER_HEIGHT))
                         .justify_end()
                         .px_4()
                         .border_t_1()

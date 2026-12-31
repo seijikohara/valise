@@ -5,6 +5,8 @@ use gpui_kit::{
     component::input,
 };
 
+use crate::settings::{Settings, Values};
+
 /// The key context of all windows.
 pub const WINDOW_CONTEXT: &str = "Valise";
 /// The key context of the list of an archive.
@@ -56,6 +58,12 @@ actions!(
         ToggleDetails,
         /// Shows or hides the files that macOS made for its own use.
         ToggleMacMetadata,
+        /// Makes the text larger.
+        LargerText,
+        /// Makes the text smaller.
+        SmallerText,
+        /// Gives the text its original size.
+        ResetTextSize,
         /// Selects the encoding of the names.
         SelectEncoding,
         /// Shows all commands.
@@ -90,12 +98,25 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &OpenWebsite, cx| cx.open_url(WEBSITE));
+    cx.on_action(|_: &LargerText, cx| {
+        Settings::update(cx, |values| values.change_text_size(true));
+    });
+    cx.on_action(|_: &SmallerText, cx| {
+        Settings::update(cx, |values| values.change_text_size(false));
+    });
+    cx.on_action(|_: &ResetTextSize, cx| Settings::update(cx, Values::reset_text_size));
 
     let window = Some(WINDOW_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
+        // The text size also changes in front of a window, such as in the settings.
+        KeyBinding::new("cmd-=", LargerText, None),
+        // The key that types a plus sign needs Shift on most keyboards.
+        KeyBinding::new("cmd-+", LargerText, None),
+        KeyBinding::new("cmd--", SmallerText, None),
+        KeyBinding::new("cmd-0", ResetTextSize, None),
         KeyBinding::new("cmd-,", ShowSettings, window),
         KeyBinding::new("cmd-o", OpenArchive, window),
         KeyBinding::new("cmd-n", CompressFiles, window),
@@ -188,6 +209,10 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Show or Hide Details", ToggleDetails),
                 MenuItem::action("Show or Hide Mac Metadata", ToggleMacMetadata),
                 MenuItem::action("Encoding of the Names…", SelectEncoding),
+                MenuItem::separator(),
+                MenuItem::action("Larger Text", LargerText),
+                MenuItem::action("Smaller Text", SmallerText),
+                MenuItem::action("Original Text Size", ResetTextSize),
                 MenuItem::separator(),
                 MenuItem::action("Reload", Reload),
                 MenuItem::action("All Commands…", ShowCommands),

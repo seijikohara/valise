@@ -14,7 +14,7 @@ use gpui_kit::{
     div, img, px,
 };
 
-use super::elements::caption;
+use super::{dialogs::dialog_width, elements::caption};
 use crate::{actions::WEBSITE, theme::TITLE};
 
 /// The version of the app. `script/bundle` passes the version of a published
@@ -42,7 +42,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
         return;
     }
     let licenses = third_party_licenses();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let licenses = licenses.clone();
         let link = |id, label, url: String| {
             Button::new(id)
@@ -52,7 +52,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
                 .on_click(move |_, _, cx| cx.open_url(&url))
         };
         dialog
-            .w(px(WIDTH))
+            .w(dialog_width(WIDTH, window))
             .entrance(DialogEntrance::FadeSlide)
             .child(
                 v_flex()

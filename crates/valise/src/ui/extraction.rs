@@ -11,12 +11,12 @@ use gpui_kit::{
         notification::{Notification, NotificationType},
         v_flex,
     },
-    div, px,
+    div,
 };
 use valise_core::{ConflictPolicy, Extraction};
 
 use super::{
-    dialogs::{Question, Report, ask, fixed, ignore_held_keys, paragraph, report},
+    dialogs::{Question, Report, ask, dialog_width, fixed, ignore_held_keys, paragraph, report},
     password,
 };
 use crate::{
@@ -109,7 +109,7 @@ fn ask_policy(
         let (kept, canceled) = (job.clone(), job.clone());
         dialog
             .title(title.clone())
-            .w(px(WIDTH))
+            .w(dialog_width(WIDTH, window))
             .overlay_closable(false)
             .entrance(DialogEntrance::FadeSlide)
             .child(

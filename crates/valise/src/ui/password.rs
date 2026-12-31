@@ -15,14 +15,13 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px,
 };
 use valise_core::{Control, Error};
 
-use super::elements::caption;
+use super::{dialogs::dialog_width, elements::caption};
 use crate::{assets::IconName, theme::CAPTION, work::Work};
 
-const WIDTH: f32 = 360.;
+const WIDTH: f32 = 440.;
 
 /// A field and a button. The owner checks the password.
 pub struct PasswordForm {
@@ -183,11 +182,11 @@ pub fn ask(
         })
         .detach();
     let cancel = Rc::new(cancel);
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, window, _| {
         let cancel = cancel.clone();
         dialog
             .title("The archive has a password")
-            .w(px(WIDTH + 80.))
+            .w(dialog_width(WIDTH, window))
             .centered()
             .overlay_closable(false)
             .entrance(DialogEntrance::FadeSlide)

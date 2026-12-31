@@ -7,9 +7,9 @@ use gpui_kit::{App, Window, component::WindowExt as _};
 use super::palette::{self, Entry, Run};
 use crate::{
     actions::{
-        About, CloseWindow, CompressFiles, Extract, ExtractTo, Find, OpenArchive, OpenWebsite,
-        Reload, SelectEncoding, ShowInFinder, ShowSettings, TestArchive, ToggleDetails,
-        ToggleMacMetadata,
+        About, CloseWindow, CompressFiles, Extract, ExtractTo, Find, LargerText, OpenArchive,
+        OpenWebsite, Reload, ResetTextSize, SelectEncoding, ShowInFinder, ShowSettings,
+        SmallerText, TestArchive, ToggleDetails, ToggleMacMetadata,
     },
     assets::IconName,
     format,
@@ -79,6 +79,14 @@ fn commands() -> Vec<Entry> {
             IconName::Eye,
             "Show or Hide Mac Metadata",
             ToggleMacMetadata,
+        ),
+        Entry::action(VIEW, IconName::ALargeSmall, "Larger Text", LargerText),
+        Entry::action(VIEW, IconName::ALargeSmall, "Smaller Text", SmallerText),
+        Entry::action(
+            VIEW,
+            IconName::ALargeSmall,
+            "Original Text Size",
+            ResetTextSize,
         ),
         Entry::action(APP, IconName::FileArchive, "Open…", OpenArchive),
         Entry::action(APP, IconName::Package, "Compress…", CompressFiles),
