@@ -37,7 +37,7 @@ The guide is for people who installed Valise. For the installation, read the [RE
 - **Type of the file:** **Open…** accepts every file, because Valise recognizes an archive by its content.
 - **One window for each archive:** An archive has only one window. If you open the archive again, the window comes to the front.
 
-To remove an archive from the list **Recent**, move the pointer over the archive, and click **Remove from the list**. The archive itself stays on the disk.
+To remove an archive from the list **Recent**, click the button **×** at the end of its line. The archive itself stays on the disk.
 
 ### Close a window or quit Valise
 
@@ -135,7 +135,7 @@ To hide or show the details, press <kbd>⌥⌘P</kbd>. For one selected file, th
 | Select the folder first | Click **Extract to…**, or press <kbd>⇧⌘E</kbd>. |
 | Extract to a folder of the Finder | Drag the items from the list to the Finder. |
 
-- **Target folder:** **Extract** uses the folder of the archive. You can select [another folder](#general) in the settings.
+- **Target folder:** **Extract** uses the folder of the archive. You can select [another folder](#extraction) in the settings.
 - **Folder for the content:** If you extract everything, and the archive has more than one item at its top, Valise creates a folder with the name of the archive.
 - **Selected items:** Selected items go directly to the target folder.
 - **Error or stop:** If an error occurs, or if you click **Stop**, no unfinished file stays in the target folder. Valise writes the files to a hidden folder first, and moves the files at the end.
@@ -240,7 +240,12 @@ Older archives often contain names without their encoding. A wrong encoding turn
 Valise compares all names of the archive, and selects the most probable encoding. If the names are still wrong:
 
 1. Click **Names: …** at the top of the window. A list shows three names of your archive in each encoding.
-2. Select the line with the correct names. The list and all extracted files use the selected encoding.
+2. Click the line with the correct names. The list and all extracted files use the selected encoding.
+
+You can also compare the encodings with the keyboard:
+
+- **Selection:** Press <kbd>Tab</kbd>, and then <kbd>↓</kbd> or <kbd>↑</kbd>. The list of the archive shows the names in the selected encoding, and the question stays open.
+- **End:** Press <kbd>Esc</kbd> to close the question.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/encoding-dark.png">
@@ -312,10 +317,10 @@ The menu **Archive** also contains the commands. To see only the commands for an
 - **Target folder:** If you select one folder, the files go into the folder. If you select one file, the files go next to the file. Otherwise, the files go to the top of the archive.
 - **Existing names:** If the folder contains the name of an added file, Valise asks. **Keep both** adds a number to the added file, and **Replace** removes the existing item.
 - **Existing folders:** **Replace** removes an existing folder with its whole content, because Valise does not combine two folders. The question shows the number of items in the folder.
-- **Excluded files:** The options for [excluded files](#compress) in the settings apply to the content of an added folder. The options do not apply to the file or the folder that you add.
+- **Excluded files:** The options for [excluded files](#compression) in the settings apply to the content of an added folder. The options do not apply to the file or the folder that you add.
 - **Unreadable files:** Valise leaves out the content of an added folder that you have no permission to read. If you cannot read the added file or folder itself, Valise shows the reason, and does not change the archive.
 - **List of the omitted items:** The bottom of the window shows how many items stay outside. To see the names and the reasons, click **Show the items**.
-- **Compression:** Valise compresses added files with the **Compression** of the [settings](#compress).
+- **Compression:** Valise compresses added files with the **Compression** of the [settings](#compression).
 - **Password:** Added files get the password of the archive. Valise asks for the password before Valise saves an encrypted archive.
 - **Metadata of the Mac:** Added files keep their Finder tags and other attributes only if the archive already contains metadata of the Mac.
 
@@ -514,23 +519,23 @@ The small window shows one line for each archive:
 
 - **Questions:** The window asks if an archive needs a password, or if an item already exists.
 - **End:** The window closes itself if no problem occurs. Otherwise, the window shows **The extraction has ended** with the results until you click **Close**.
-- **Double-click:** The small window can also extract each archive that you double-click. Select **Extract at once** in the [settings](#general).
+- **Double-click:** The small window can also extract each archive that you double-click. Select **Extract at once** in the [settings](#extraction).
 
 ## Change the settings
 
-To open the settings, press <kbd>⌘,</kbd>. Each change applies at once.
+To open the settings, press <kbd>⌘,</kbd>. To close the settings, press <kbd>Esc</kbd>.
 
-### General
+- **Changes:** Each change applies at once.
+- **Pages:** The settings have four pages. To find a setting on any page, enter a part of its name in the search field.
+
+### Extraction
 
 | Setting | Default | Options |
 | --- | --- | --- |
-| **From the Finder** | **Show the content** | **Show the content** opens a window with the list. **Extract at once** extracts the archive in a small window. |
+| **Archives from the Finder** | **Show the content** | **Show the content** opens a window with the list. **Extract at once** extracts the archive in a small window. |
 | **Extract to** | **Same folder** | **Same folder** uses the folder of the archive. **Ask each time** lets you select a folder. **One folder** always uses the folder that you select with **Change…**. |
 | **Move the archive to the Trash** | Off | Moves the archive with all its parts to the Trash after the extraction |
 | **Show the new items in the Finder** | Off | Opens the Finder after the extraction |
-| **Text size** | 100% | **−** and **+** select one of nine sizes from 75% to 137%. **Reset** selects 100%. |
-
-The text size applies to all windows. The keys <kbd>⌘+</kbd>, <kbd>⌘−</kbd>, and <kbd>⌘0</kbd> also change the text size.
 
 Valise moves an archive to the Trash only after the extraction of the whole archive. The archive stays in the following situations:
 
@@ -541,7 +546,7 @@ Valise moves an archive to the Trash only after the extraction of the whole arch
 - The archive changed during the extraction. A message shows the reason.
 - The archive cannot move to the Trash. A message shows the reason.
 
-### Compress
+### Compression
 
 Each archive that you create starts with the following options. You can change the options for one archive in the window **New archive**.
 
@@ -549,21 +554,27 @@ Each archive that you create starts with the following options. You can change t
 | --- | --- |
 | **Format** | **ZIP** |
 | **Compression** | **Normal** |
-| **Files that macOS adds, such as .DS_Store** | On |
-| **Developer folders, such as .git and target** | Off |
+| **Leave out the files of macOS** | On |
+| **Leave out developer folders** | Off |
 
 ### File types
 
-The list shows which app opens each type of archive. Before you change the list, move Valise to the **Applications** folder.
+The page shows which app opens each type of archive. Before you change the list, move Valise to the **Applications** folder.
 
 | Goal | Action |
 | --- | --- |
-| Open one type with Valise | Turn on the switch in the column **Open with Valise**. |
+| Open one type with Valise | Turn on the switch of the type. |
 | Open all types with Valise | Click **Use Valise for all types**. |
 | Use the earlier app again | Turn off the switch. |
 
 - **Confirmation:** macOS can ask you to confirm each change.
 - **Only one app:** If no other app can open a type, you cannot turn off its switch.
+
+### Appearance
+
+**Text size** is 100% by default, and applies to all windows. **−** and **+** select one of nine sizes from 75% to 137%, and **Reset** selects 100%.
+
+The keys <kbd>⌘+</kbd>, <kbd>⌘−</kbd>, and <kbd>⌘0</kbd> also change the text size.
 
 ## What Valise stores
 
@@ -606,7 +617,7 @@ At its next start, Valise restores the items:
 | The names of the files are not readable. | [Select the correct names](#correct-unreadable-names). |
 | A picture has no preview. | Extract the file. Valise shows only [some formats](#the-details-and-the-preview), up to 8 MiB. |
 | **The app for … is the same. …** | macOS did not change the default app. Try again, and confirm the question of macOS. |
-| The Finder still opens another app. | Turn on the switch for the extension in the section [File types](#file-types). |
+| The Finder still opens another app. | Turn on the switch for the extension on the page [File types](#file-types). |
 
 If the table does not contain your problem, [report the problem](https://github.com/seijikohara/valise/issues). Do not attach an archive with private files.
 
