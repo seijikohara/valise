@@ -107,6 +107,7 @@ Valise extracts an ordinary file with a name such as `._a.txt` in both states, b
 
 - **ZIP and tar:** The list shows the ordinary file, unless the file is encrypted.
 - **Other formats and encrypted files:** The list hides the file until you show the metadata. After the extraction, a message shows the number of hidden ordinary files.
+- **exFAT and FAT:** On a volume with exFAT or FAT, Valise [refuses the file](#what-valise-does-not-extract) if `a.txt` exists in the same folder, or if the archive has the download mark.
 
 ### The details and the preview
 
@@ -207,7 +208,12 @@ A small archive can contain data that fills your disk. Two limits protect the di
 
 ## What Valise does not extract
 
-An archive can contain paths that write to other places on your Mac. Valise refuses the dangerous items, extracts all others, and lists the refused items at the end:
+Valise refuses an item in three cases, extracts all others, and lists the refused items at the end:
+
+- **Dangerous items:** The path or the link of the item leads to another place on your Mac.
+- **Impossible items:** macOS or the volume of the target folder cannot store the item.
+- **Unreadable items:** Valise cannot read a file with a name such as `._a.txt`, and cannot decide whether the file is an ordinary file.
+
 
 | Message | Reason |
 | --- | --- |
@@ -219,6 +225,10 @@ An archive can contain paths that write to other places on your Mac. Valise refu
 | **The link leads out of the folder** | Through the link, a program could later read or change a file outside the folder. |
 | **The archive does not contain the target of the link** | The item is a second name for a file that the archive does not contain. |
 | **The item is a device** | Devices, pipes, and sockets are not files, and an archive does not need them. |
+| **Valise cannot read the item** | The content of a file with a name such as `._a.txt` is damaged, or uses an unsupported compression. |
+| **The volume reserves the name for the attributes of another file** | A volume with exFAT or FAT keeps the attributes of `a.txt`, such as the download mark, in the file `._a.txt`. |
+
+If the volume reserves a name, select a folder on a volume with APFS or Mac OS Extended. Then extract the archive again.
 
 If you extract only some items, Valise can also refuse a link to an item that you did not select. Extract the target together with the link.
 
