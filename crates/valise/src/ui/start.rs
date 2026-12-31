@@ -9,16 +9,17 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
+        empty::{Empty, EmptyContent, EmptyHeader, EmptyMedia},
         h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative, size,
+    px, size,
 };
 
 use super::{
     chrome,
-    elements::{caption, icon_button, quiet_icon},
+    elements::{caption, empty_description, icon_button, quiet_icon},
 };
 use crate::{
     actions::{CompressFiles, OpenArchive, WINDOW_CONTEXT, dispatch},
@@ -107,50 +108,7 @@ impl Render for StartView {
         chrome::frame(&self.focus, cx)
             .on_drop(|paths: &ExternalPaths, _, cx| windows::receive(paths.paths(), cx))
             .child(chrome::title_bar(cx).child(div()))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_center()
-                    .justify_center()
-                    .gap_4()
-                    .px_6()
-                    .child(render_case(cx))
-                    .child(
-                        div()
-                            .max_w(scaled(TEXT_WIDTH))
-                            .text_size(BODY)
-                            .line_height(relative(1.5))
-                            .text_center()
-                            .child("Drop an archive to see its content, or drop files to compress them"),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("open")
-                                    .primary()
-                                    .label("Open…")
-                                    .tooltip_with_action(
-                                        "Open an archive",
-                                        &OpenArchive,
-                                        Some(WINDOW_CONTEXT),
-                                    )
-                                    .on_click(dispatch(OpenArchive)),
-                            )
-                            .child(
-                                Button::new("compress")
-                                    .outline()
-                                    .label("Compress…")
-                                    .tooltip_with_action(
-                                        "Create an archive",
-                                        &CompressFiles,
-                                        Some(WINDOW_CONTEXT),
-                                    )
-                                    .on_click(dispatch(CompressFiles)),
-                            ),
-                    ),
-            )
+            .child(render_invitation(cx))
             .when(!rows.is_empty(), |this| {
                 this.child(
                     v_flex()
@@ -165,8 +123,36 @@ impl Render for StartView {
                         .child(v_flex().id("recent").role(Role::List).children(rows)),
                 )
             })
-            .child(chrome::drop_target("Open the archive, or compress the files", cx))
+            .child(chrome::drop_target(
+                "Open the archive, or compress the files",
+                cx,
+            ))
     }
+}
+
+/// Explains the two uses of the app.
+fn render_invitation(cx: &App) -> Empty {
+    let text = "Drop an archive to see its content, or drop files to compress them";
+    let open = Button::new("open")
+        .primary()
+        .label("Open…")
+        .tooltip_with_action("Open an archive", &OpenArchive, Some(WINDOW_CONTEXT))
+        .on_click(dispatch(OpenArchive));
+    let compress = Button::new("compress")
+        .outline()
+        .label("Compress…")
+        .tooltip_with_action("Create an archive", &CompressFiles, Some(WINDOW_CONTEXT))
+        .on_click(dispatch(CompressFiles));
+    Empty::new()
+        .min_h_0()
+        .py_0()
+        .header(
+            EmptyHeader::new()
+                .max_w(scaled(TEXT_WIDTH))
+                .media(EmptyMedia::new().child(render_case(cx)))
+                .description(empty_description(text)),
+        )
+        .content(EmptyContent::new().child(h_flex().gap_2().child(open).child(compress)))
 }
 
 /// Draws a case that is full of colored blocks, in the way of the band.

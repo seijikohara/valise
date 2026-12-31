@@ -4,8 +4,13 @@ use gpui_kit::{
     AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, button::Button, checkbox::Checkbox,
-        h_flex, input::Input, v_flex,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+        button::Button,
+        checkbox::Checkbox,
+        empty::{Empty, EmptyHeader},
+        h_flex,
+        input::Input,
+        v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -21,7 +26,7 @@ use crate::{
     theme::{BODY, CAPTION, scaled},
     ui::{
         dialogs::{Report, report},
-        elements::{caption, choice, icon_button, quiet_icon},
+        elements::{caption, choice, empty_description, icon_button, quiet_icon},
     },
 };
 
@@ -145,12 +150,9 @@ impl CompressView {
                     .py_1()
                     .children(rows)
                     .when(self.form.items.is_empty(), |this| {
-                        this.child(
-                            caption("Drop files and folders here", cx)
-                                .w_full()
-                                .py_4()
-                                .text_center(),
-                        )
+                        let text = empty_description("Drop files and folders here");
+                        let header = EmptyHeader::new().description(text);
+                        this.child(Empty::new().py_4().header(header))
                     }),
             )
             .child(

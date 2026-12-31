@@ -8,13 +8,12 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+        empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
         h_flex,
         spinner::Spinner,
-        v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    relative,
 };
 
 use crate::{
@@ -40,65 +39,32 @@ pub fn quiet_icon(icon: IconName, cx: &App) -> Icon {
         .text_color(cx.theme().muted_foreground)
 }
 
-/// Shows an explanation in the middle of a page without content.
-pub struct Placeholder {
+/// Explains in the middle of a page why the page is empty, or what the user can do.
+pub fn empty(
     icon: IconName,
-    title: SharedString,
+    title: impl Into<SharedString>,
     explanation: Option<SharedString>,
+) -> Empty {
+    let header = EmptyHeader::new()
+        .max_w(scaled(EXPLANATION_WIDTH))
+        .media(
+            EmptyMedia::new()
+                .with_variant(EmptyMediaVariant::Icon)
+                .child(Icon::new(icon)),
+        )
+        .title(EmptyTitle::new().text_size(TITLE).child(title.into()));
+    Empty::new().size_full().header(match explanation {
+        Some(text) => header.description(empty_description(text)),
+        None => header,
+    })
 }
 
-impl Placeholder {
-    pub fn new(icon: IconName, title: impl Into<SharedString>) -> Self {
-        Self {
-            icon,
-            title: title.into(),
-            explanation: None,
-        }
-    }
-
-    /// Explains why the page is empty, or what the user can do.
-    pub fn explanation(mut self, text: impl Into<SharedString>) -> Self {
-        self.explanation = Some(text.into());
-        self
-    }
-
-    pub fn render(self, cx: &App) -> Div {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_6()
-            .child(
-                Icon::new(self.icon)
-                    .size_8()
-                    .text_color(cx.theme().muted_foreground.opacity(0.6)),
-            )
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(TITLE)
-                            .font_semibold()
-                            .text_center()
-                            .child(self.title),
-                    )
-                    .children(self.explanation.map(|text| {
-                        div()
-                            .max_w(scaled(EXPLANATION_WIDTH))
-                            .text_size(BODY)
-                            .line_height(relative(1.5))
-                            .text_center()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(text)
-                    })),
-            )
-    }
+/// Returns the explanation of an area without content.
+pub fn empty_description(text: impl Into<SharedString>) -> EmptyDescription {
+    EmptyDescription::new().text_size(BODY).child(text.into())
 }
 
-/// Shows that a page reads its content.
+/// Shows that a page reads its content. The component `Spinner` has no text.
 pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
     h_flex()
         .size_full()

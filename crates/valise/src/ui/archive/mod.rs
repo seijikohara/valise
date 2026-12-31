@@ -19,7 +19,9 @@ use gpui_kit::{
     Pixels, Render, ScrollStrategy, SharedString, Size, Stateful, Styled as _, Subscription,
     UniformListScrollHandle, Window,
     component::{
-        ActiveTheme as _, StyledExt as _, h_flex,
+        ActiveTheme as _,
+        empty::EmptyContent,
+        h_flex,
         input::{InputEvent, InputState},
         v_flex,
     },
@@ -32,7 +34,7 @@ use valise_core::{Archive, Control, EntryId, Error, NameEncoding, OpenOptions};
 use self::{check::Check, details::Details};
 use super::{
     chrome,
-    elements::{Placeholder, banner, reading},
+    elements::{banner, empty, reading},
     extraction,
     password::{PasswordForm, Submit},
     progress::progress_bar,
@@ -47,13 +49,16 @@ use crate::{
     desktop, format,
     model::{Band, ExtractJob, Listing, Row, Sort, Step, extraction::destination},
     settings::Settings,
-    theme::{BODY, TITLE, scaled},
+    theme::{BODY, scaled},
     windows,
     work::Work,
 };
 
 pub const WINDOW_SIZE: Size<Pixels> = size(px(880.), px(580.));
 pub const MIN_WINDOW_SIZE: Size<Pixels> = size(px(640.), px(420.));
+
+/// The width of the form for the password of an archive with encrypted names.
+const PASSWORD_WIDTH: f32 = 360.;
 
 /// The content of the window of an archive.
 pub struct ArchiveView {
@@ -523,12 +528,10 @@ impl ArchiveView {
                 );
                 reading(text, cx).into_any_element()
             }
-            State::Locked { form, .. } => render_locked(form, cx),
+            State::Locked { form, .. } => render_locked(form),
             State::Failed(error) => {
-                Placeholder::new(IconName::CircleAlert, "Valise cannot open this file")
-                    .explanation(error.clone())
-                    .render(cx)
-                    .into_any_element()
+                let title = "Valise cannot open this file";
+                empty(IconName::CircleAlert, title, Some(error.clone())).into_any_element()
             }
             State::Open(content) => self.render_archive(content, window, cx),
         }
@@ -593,20 +596,16 @@ impl ArchiveView {
     }
 }
 
-fn render_locked(form: &Entity<PasswordForm>, cx: &App) -> AnyElement {
-    v_flex()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap_4()
-        .child(super::elements::quiet_icon(IconName::Lock, cx).size_8())
-        .child(
-            div()
-                .text_size(TITLE)
-                .font_semibold()
-                .child("The names in this archive are encrypted"),
+fn render_locked(form: &Entity<PasswordForm>) -> AnyElement {
+    let title = "The names in this archive are encrypted";
+    empty(IconName::Lock, title, None)
+        .content(
+            EmptyContent::new()
+                .max_w(scaled(PASSWORD_WIDTH))
+                .text_size(BODY)
+                .text_left()
+                .child(form.clone()),
         )
-        .child(div().w(scaled(360.)).text_size(BODY).child(form.clone()))
         .into_any_element()
 }
 

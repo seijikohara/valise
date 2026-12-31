@@ -30,7 +30,7 @@ use crate::{
     format,
     model::{Column, Content, Listing, Row},
     theme::{BODY, CAPTION, content_color, scaled, text_scale},
-    ui::elements::{Placeholder, caption, equal_digits},
+    ui::elements::{caption, empty, equal_digits},
 };
 
 const ROW_HEIGHT: f32 = 28.;
@@ -116,15 +116,16 @@ impl ArchiveView {
         if self.list.rows.is_empty() {
             let placeholder = if self.is_searching(cx) {
                 let query = self.search.read(cx).value();
-                Placeholder::new(IconName::Search, "No item has this name")
-                    .explanation(format!("No name contains “{}”", query.trim()))
+                let explanation = format!("No name contains “{}”", query.trim());
+                let title = "No item has this name";
+                empty(IconName::Search, title, Some(explanation.into()))
             } else {
-                Placeholder::new(IconName::File, "The archive is empty")
+                empty(IconName::File, "The archive is empty", None)
             };
             return div()
                 .flex_1()
                 .min_w_0()
-                .child(placeholder.render(cx))
+                .child(placeholder)
                 .into_any_element();
         }
         let has_compressed = listing
