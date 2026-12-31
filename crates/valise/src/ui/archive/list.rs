@@ -3,11 +3,12 @@
 use std::{ops::Range, sync::Arc};
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Role, ScrollStrategy, SharedString, Stateful,
+    AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement, KeyDownEvent,
+    Keystroke, MouseButton, ParentElement as _, Role, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
+        kbd::Kbd,
         menu::{ContextMenuExt as _, PopupMenuItem},
         scroll::Scrollbar,
         tooltip::Tooltip,
@@ -15,7 +16,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, uniform_list,
+    px, transparent_white, uniform_list,
 };
 use valise_core::{EntryId, EntryKind};
 
@@ -24,7 +25,7 @@ use crate::{
     actions::{
         AddFiles, Collapse, Expand, ExtendNext, ExtendPrevious, Extract, ExtractTo, LIST_CONTEXT,
         RemoveItems, RenameItem, RevertItems, SelectAllRows, SelectFirst, SelectLast, SelectNext,
-        SelectNone, SelectPrevious,
+        SelectNone, SelectPrevious, dispatch,
     },
     assets::IconName,
     format,
@@ -41,6 +42,8 @@ const INDENT: f32 = 16.;
 const TRIANGLE: f32 = 16.;
 /// The space on both sides of the rows.
 const PADDING: f32 = 12.;
+/// The name of the key that extracts the items.
+const RETURN: &str = "enter";
 /// The smallest useful width of the names.
 const NAME_WIDTH: f32 = 200.;
 
@@ -164,6 +167,7 @@ impl ArchiveView {
                     .key_context(LIST_CONTEXT)
                     .role(Role::List)
                     .aria_label("Items of the archive")
+                    .on_key_down(extract_on_return)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -485,7 +489,7 @@ impl ArchiveView {
             })
             .context_menu(move |menu, _, _| {
                 let menu = menu
-                    .item(PopupMenuItem::new("Extract").action(Box::new(Extract)))
+                    .item(extract_item())
                     .item(PopupMenuItem::new("Extract to…").action(Box::new(ExtractTo)))
                     .separator()
                     .item(PopupMenuItem::new("Add files…").action(Box::new(AddFiles)));
@@ -505,6 +509,45 @@ impl ArchiveView {
             })
             .into_any_element()
     }
+}
+
+/// Extracts the items on the first press of Return. A held key can come from another place,
+/// such as the search field or the menu of a row.
+fn extract_on_return(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    let Keystroke { key, modifiers, .. } = &event.keystroke;
+    if key != RETURN || modifiers.modified() {
+        return;
+    }
+    cx.stop_propagation();
+    if !event.is_held {
+        window.dispatch_action(Box::new(Extract), cx);
+    }
+}
+
+/// Returns the command "Extract" for the menu of a row. The library finds only the keys of
+/// bindings, and Return has none.
+fn extract_item() -> PopupMenuItem {
+    PopupMenuItem::element(|_, _| {
+        let key = Keystroke {
+            key: RETURN.to_owned(),
+            ..Keystroke::default()
+        };
+        h_flex()
+            .flex_1()
+            .gap_3()
+            .justify_between()
+            .child("Extract")
+            // The library shows the other keys in the same way.
+            .child(
+                Kbd::new(key)
+                    .p_0()
+                    .flex_nowrap()
+                    .border_0()
+                    .bg(transparent_white()),
+            )
+    })
+    .accessibility_label("Extract")
+    .on_click(dispatch(Extract))
 }
 
 /// Returns the empty area of a column.

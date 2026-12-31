@@ -132,8 +132,13 @@ impl<V: Render> TestWindow<V> {
 
     /// Holds a key until it repeats.
     pub fn hold(&mut self, key: &'static str) {
-        self.key_down(key, false);
+        self.press_down(key);
         self.repeat(key);
+    }
+
+    /// Presses a key without its release.
+    pub fn press_down(&mut self, key: &'static str) {
+        self.key_down(key, false);
     }
 
     /// Repeats a key that is down.

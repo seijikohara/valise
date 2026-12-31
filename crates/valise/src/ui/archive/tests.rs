@@ -674,3 +674,58 @@ fn names(folder: &Path) -> Vec<String> {
     names.sort();
     names
 }
+
+impl TestWindow<ArchiveView> {
+    /// Opens the menu of a row, and moves to an item with the key ↓.
+    fn open_menu(&mut self, row: usize, steps: usize) {
+        let row = self.read(|view, _| ("item", view.list.rows[row].id.index()));
+        self.cx.update(|window, cx| window.right_click(row, cx));
+        self.settle();
+        self.press(&"down ".repeat(steps));
+    }
+}
+
+#[gpui_kit::test]
+fn a_held_return_in_the_search_extracts_nothing(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.press("cmd-f");
+    window.input("plan");
+    window.hold("enter");
+    window.release("enter");
+    assert_eq!(window.rows(), ["plan.txt*"]);
+    assert_eq!(names(folder.path()), ["trip.zip"]);
+    // The next press extracts the result.
+    window.press("enter");
+    assert_eq!(names(folder.path()), ["plan.txt", "trip.zip"]);
+}
+
+#[gpui_kit::test]
+fn a_held_return_on_rename_extracts_nothing(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.open_menu(2, 4);
+    window.press_down("enter");
+    assert!(window.has_dialog());
+    window.repeat("enter");
+    window.release("enter");
+    assert_eq!(names(folder.path()), ["trip.zip"]);
+}
+
+#[gpui_kit::test]
+fn a_held_return_on_remove_extracts_nothing(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.open_menu(2, 5);
+    window.press_down("enter");
+    assert_eq!(window.read(|view, _| view.edit.count()), 1);
+    window.repeat("enter");
+    window.release("enter");
+    assert_eq!(names(folder.path()), ["trip.zip"]);
+}
+
+#[gpui_kit::test]
+fn the_menu_of_a_row_shows_the_key_return(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.open_menu(2, 1);
+    assert!(window.cx.debug_bounds("kbd:enter").is_some());
+    window.press("enter");
+    assert_eq!(names(folder.path()), ["plan.txt", "trip.zip"]);
+}

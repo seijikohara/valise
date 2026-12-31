@@ -148,6 +148,7 @@ pub fn init(cx: &mut App) {
     ]);
 
     let list = Some(LIST_CONTEXT);
+    // The list handles Return itself, because a binding also acts on a held key.
     cx.bind_keys([
         KeyBinding::new("down", SelectNext, list),
         KeyBinding::new("up", SelectPrevious, list),
@@ -161,7 +162,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("left", Collapse, list),
         KeyBinding::new("cmd-a", SelectAllRows, list),
         KeyBinding::new("escape", SelectNone, list),
-        KeyBinding::new("enter", Extract, list),
         KeyBinding::new("f2", RenameItem, list),
         KeyBinding::new("cmd-backspace", RemoveItems, list),
         KeyBinding::new("alt-cmd-backspace", RevertItems, list),
