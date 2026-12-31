@@ -353,6 +353,7 @@ impl ExtractView {
                                 has_problem: refused > 0
                                     || damage.is_some()
                                     || without_metadata > 0
+                                    || hidden > 0
                                     || trash_problem.is_some(),
                             }
                         }
