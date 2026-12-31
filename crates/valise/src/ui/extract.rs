@@ -22,7 +22,7 @@ use valise_core::{Archive, Control, Error, OpenOptions, Selection};
 
 use super::{
     chrome,
-    elements::{caption, icon_button, quiet_icon},
+    elements::{caption, icon_button, quiet_icon, status_bar},
     extraction, password,
     progress::progress_lines,
 };
@@ -494,23 +494,12 @@ impl Render for ExtractView {
                     .children(rows),
             )
             .when(has_ended, |this| {
-                this.child(
-                    h_flex()
-                        .flex_none()
-                        .h(scaled(FOOTER_HEIGHT))
-                        .justify_end()
-                        .px_4()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().sidebar)
-                        .child(
-                            Button::new("close-window")
-                                .primary()
-                                .small()
-                                .label("Close")
-                                .on_click(dispatch(CloseWindow)),
-                        ),
-                )
+                let close = Button::new("close-window")
+                    .primary()
+                    .small()
+                    .label("Close")
+                    .on_click(dispatch(CloseWindow));
+                this.child(status_bar(div(), [close]).h(scaled(FOOTER_HEIGHT)))
             })
     }
 }

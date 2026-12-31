@@ -23,7 +23,7 @@ use crate::{
     format,
     theme::{BODY, scaled},
     ui::{
-        elements::{caption, icon_button, quiet_icon},
+        elements::{caption, icon_button, quiet_icon, status_bar},
         progress::progress_bar,
     },
 };
@@ -66,52 +66,45 @@ impl ArchiveView {
             return Some(bar.into_any_element());
         }
         let changes = self.edit.changes.as_ref()?;
-        let theme = cx.theme();
         let title = format::count(self.edit.count(), "unsaved change");
-        let head = h_flex()
-            .w_full()
+        let status = h_flex()
+            .flex_1()
+            .min_w_0()
             .gap_2()
             .child(quiet_icon(IconName::Pencil, cx))
             .child(
                 div()
                     .flex_none()
-                    .text_size(BODY)
                     .font_semibold()
+                    .text_color(cx.theme().foreground)
                     .child(title),
             )
-            .child(caption(summary(changes), cx).flex_1().min_w_0().truncate())
-            .child(
-                Button::new("discard-changes")
-                    .outline()
-                    .small()
-                    .label("Discard")
-                    .on_click(dispatch(DiscardChanges)),
+            .child(caption(summary(changes), cx).flex_1().min_w_0().truncate());
+        let discard = Button::new("discard-changes")
+            .outline()
+            .small()
+            .label("Discard")
+            .on_click(dispatch(DiscardChanges));
+        let save = Button::new("save-changes")
+            .primary()
+            .small()
+            .label("Save changes")
+            .tooltip_with_action(
+                "Write the archive with all changes",
+                &SaveChanges,
+                Some(WINDOW_CONTEXT),
             )
-            .child(
-                Button::new("save-changes")
-                    .primary()
-                    .small()
-                    .label("Save changes")
-                    .tooltip_with_action(
-                        "Write the archive with all changes",
-                        &SaveChanges,
-                        Some(WINDOW_CONTEXT),
-                    )
-                    .disabled(!self.can_save())
-                    .on_click(dispatch(SaveChanges)),
-            );
+            .disabled(!self.can_save())
+            .on_click(dispatch(SaveChanges));
+        // The component `StatusBar` has one line, so the new files are in a list below it.
+        let additions = self.render_additions(changes, cx);
         let bar = v_flex()
             // A low window shortens the list of the new files.
             .min_h_0()
             .w_full()
-            .gap_1()
-            .px_4()
-            .py_2()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .child(head.flex_none())
-            .children(self.render_additions(changes, cx));
+            .bg(cx.theme().status_bar)
+            .child(status_bar(status, [discard, save]))
+            .children(additions.map(|list| v_flex().min_h_0().px_4().pb_2().child(list)));
         Some(bar.into_any_element())
     }
 

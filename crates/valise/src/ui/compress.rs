@@ -27,7 +27,7 @@ use valise_core::{Creation, Error, ExistingItem, Progress, Survey, create, surve
 use super::{
     chrome,
     dialogs::{Question, ask, ask_to_delete},
-    elements::caption,
+    elements::{caption, status_bar},
     progress::progress_bar,
 };
 use crate::{
@@ -393,34 +393,17 @@ impl CompressView {
             (Some(Ok(survey)), _) => describe(survey),
         };
         let has_error = matches!(self.survey, Some(Err(_)));
-        h_flex()
-            .flex_none()
-            .w_full()
-            .gap_4()
-            .px(px(PADDING))
-            .py_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(BODY)
-                    .text_color(if has_error {
-                        cx.theme().red
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .child(content),
-            )
-            .child(
-                Button::new("create")
-                    .primary()
-                    .label("Compress")
-                    .disabled(problem.is_some() || has_error)
-                    .on_click(cx.listener(|this, _, window, cx| this.start(None, window, cx))),
-            )
+        let content = div()
+            .flex_1()
+            .min_w_0()
+            .when(has_error, |this| this.text_color(cx.theme().red))
+            .child(content);
+        let create = Button::new("create")
+            .primary()
+            .label("Compress")
+            .disabled(problem.is_some() || has_error)
+            .on_click(cx.listener(|this, _, window, cx| this.start(None, window, cx)));
+        status_bar(content, [create]).px(px(PADDING)).py_2()
     }
 
     fn render_result(creation: &Creation, cx: &App) -> impl IntoElement + use<> {

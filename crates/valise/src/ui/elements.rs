@@ -13,8 +13,9 @@ use gpui_kit::{
         h_flex,
         radio::{Radio, RadioGroup},
         spinner::Spinner,
+        status_bar::StatusBar,
     },
-    div, relative,
+    div, px, relative,
 };
 
 use crate::{
@@ -24,6 +25,8 @@ use crate::{
 
 /// The widest line of an explanation.
 const EXPLANATION_WIDTH: f32 = 440.;
+/// The space for the focus ring of a button. The component `StatusBar` cuts its content.
+const FOCUS_RING: f32 = 3.;
 
 /// Shows secondary information.
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -138,6 +141,23 @@ pub fn choice(
         .role(Role::Group)
         .aria_label(label)
         .child(group)
+}
+
+/// Shows a status and its buttons at the end of a window. The status fills the line
+/// if it can grow.
+pub fn status_bar(
+    status: impl IntoElement,
+    buttons: impl IntoIterator<Item = Button>,
+) -> StatusBar {
+    let buttons = h_flex().gap_2().p(px(FOCUS_RING)).children(buttons);
+    StatusBar::new()
+        .flex_none()
+        .w_full()
+        .gap_3()
+        .px_4()
+        .text_size(BODY)
+        .child(status)
+        .right(buttons)
 }
 
 /// Gives all digits the same width, so that numbers in a column are easy to

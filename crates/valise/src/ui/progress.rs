@@ -4,7 +4,7 @@ use gpui_kit::{
     App, Div, ParentElement as _, Styled as _, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex,
-        progress::Progress as Bar, v_flex,
+        progress::Progress as Bar, status_bar::StatusBar, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use valise_core::Progress;
 
-use super::elements::{caption, equal_digits};
+use super::elements::{caption, equal_digits, status_bar};
 use crate::{format, theme::BODY};
 
 /// The longest title compared with the line. The current item gets the rest.
@@ -25,24 +25,13 @@ pub fn progress_bar(
     progress: &Progress,
     cx: &App,
     stop: impl Fn(&mut Window, &mut App) + 'static,
-) -> Div {
-    h_flex()
-        .flex_none()
-        .w_full()
-        .gap_4()
-        .px_4()
-        .py_2()
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().sidebar)
-        .child(progress_lines(verb, progress, cx))
-        .child(
-            Button::new("stop")
-                .outline()
-                .small()
-                .label("Stop")
-                .on_click(move |_, window, cx| stop(window, cx)),
-        )
+) -> StatusBar {
+    let stop = Button::new("stop")
+        .outline()
+        .small()
+        .label("Stop")
+        .on_click(move |_, window, cx| stop(window, cx));
+    status_bar(progress_lines(verb, progress, cx), [stop])
 }
 
 /// Shows the progress in two lines and a bar.
@@ -62,6 +51,7 @@ pub fn progress_lines(title: &str, progress: &Progress, cx: &App) -> Div {
         .flex_1()
         .min_w_0()
         .gap_1()
+        .text_color(cx.theme().foreground)
         .font_features(equal_digits())
         .child(
             h_flex()
