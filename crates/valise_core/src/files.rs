@@ -3,6 +3,7 @@
 use std::{
     fmt,
     fs::{self, File, FileTimes, Metadata},
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     io,
     os::{macos::fs::FileTimesExt as _, unix::fs::MetadataExt as _},
     path::{Path, PathBuf},
@@ -15,7 +16,7 @@ use rustix::{
 };
 use unicode_normalization::UnicodeNormalization as _;
 
-use crate::{Error, error::sentence, staging::Staging};
+use crate::{Control, Error, error::sentence, staging::Staging};
 
 /// The extended attribute of a file from the internet.
 const QUARANTINE: &[u8] = b"com.apple.quarantine";
@@ -73,17 +74,37 @@ pub struct ExistingItem {
     size: u64,
     /// The time of the last change in seconds and nanoseconds.
     modified: (i64, i64),
+    /// The result of [`summarize`] for a folder.
+    content: Option<u64>,
 }
 
 impl ExistingItem {
-    /// Describes the item at `place`, whose path is usually `path`.
-    fn new(path: PathBuf, place: &Path) -> io::Result<Self> {
-        let metadata = place.symlink_metadata()?;
+    /// Describes the item at `place`, whose path is usually `path`. A folder with many items
+    /// needs some time.
+    ///
+    /// The status change time of the item itself is no part of the value, because each move
+    /// changes it. A move does not change the time of the items inside a folder.
+    fn new(path: &Path, place: &Path, control: &Control) -> Result<Self, Error> {
+        let not_examined = |part: &Path, error: &io::Error| Error::NotExamined {
+            item: path.to_owned(),
+            // An empty part would add a slash.
+            path: path.components().chain(part.components()).collect(),
+            reason: sentence(&error.to_string()),
+        };
+        let metadata = place
+            .symlink_metadata()
+            .map_err(|error| not_examined(Path::new(""), &error))?;
+        let content = if metadata.is_dir() {
+            Some(summarize(place, &not_examined, control)?)
+        } else {
+            None
+        };
         Ok(Self {
-            path,
+            path: path.to_owned(),
             identity: identity(&metadata),
             size: metadata.len(),
             modified: (metadata.mtime(), metadata.mtime_nsec()),
+            content,
         })
     }
 
@@ -93,6 +114,44 @@ impl ExistingItem {
     }
 }
 
+/// Returns a hash of the paths and the attributes of all items in a folder. Two results are
+/// different if an item changed, or if an item is new, missing, or renamed. The function
+/// follows no link, and reads no file. `fail` creates the error about a part of the folder.
+fn summarize(
+    folder: &Path,
+    fail: &dyn Fn(&Path, &io::Error) -> Error,
+    control: &Control,
+) -> Result<u64, Error> {
+    let mut summary = DefaultHasher::new();
+    let mut rest = vec![PathBuf::new()];
+    while let Some(parent) = rest.pop() {
+        let fail = |error: io::Error| fail(&parent, &error);
+        let mut items = Vec::new();
+        for item in fs::read_dir(folder.join(&parent)).map_err(fail)? {
+            control.check()?;
+            let item = item.map_err(fail)?;
+            items.push((item.file_name(), item.metadata().map_err(fail)?));
+        }
+        // The disk returns the items in any order.
+        items.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        for (name, metadata) in items {
+            let path = parent.join(name);
+            path.as_os_str().hash(&mut summary);
+            // The mode contains the type of the item.
+            metadata.mode().hash(&mut summary);
+            identity(&metadata).hash(&mut summary);
+            metadata.len().hash(&mut summary);
+            (metadata.mtime(), metadata.mtime_nsec()).hash(&mut summary);
+            // A program can set the other time, for example to keep it during a change.
+            (metadata.ctime(), metadata.ctime_nsec()).hash(&mut summary);
+            if metadata.is_dir() {
+                rest.push(path);
+            }
+        }
+    }
+    Ok(summary.finish())
+}
+
 /// Moves files, and moves all of them back unless the caller calls
 /// [`Self::finish`].
 pub struct Moves<'a> {
@@ -100,16 +159,19 @@ pub struct Moves<'a> {
     staging: &'a mut Staging,
     /// The old and the new path of each file.
     moves: Vec<(PathBuf, PathBuf)>,
-    /// The replaced files, and their new paths.
-    replaced: Vec<(ExistingItem, PathBuf)>,
+    /// The old and the new path of each replaced file.
+    replaced: Vec<(PathBuf, PathBuf)>,
+    /// Cancels the check of the replaced files.
+    control: &'a Control,
 }
 
 impl<'a> Moves<'a> {
-    pub fn new(staging: &'a mut Staging) -> Self {
+    pub fn new(staging: &'a mut Staging, control: &'a Control) -> Self {
         Self {
             staging,
             moves: Vec::new(),
             replaced: Vec::new(),
+            control,
         }
     }
 
@@ -132,8 +194,7 @@ impl<'a> Moves<'a> {
         let path = stored_path(path);
         let place = folder.join(path.file_name().unwrap_or_default());
         self.rename(&path, &place)?;
-        let item = ExistingItem::new(path, &place)?;
-        self.replaced.push((item, place.clone()));
+        self.replaced.push((path, place.clone()));
         Ok(place)
     }
 
@@ -145,8 +206,8 @@ impl<'a> Moves<'a> {
     /// Moves the items from [`Self::put_aside`] to the trash. One call moves all of
     /// them, so an error concerns all items.
     ///
-    /// If the volume has no trash, and `may_delete` contains all items, they stay in the
-    /// hidden folder. The end of the hidden folder deletes them.
+    /// If the volume has no trash, and `may_delete` contains all items in their current state,
+    /// they stay in the hidden folder. [`Self::finish`] deletes them, so call it at once.
     pub fn trash_replaced(
         &self,
         trash: Option<&Trash>,
@@ -160,25 +221,39 @@ impl<'a> Moves<'a> {
         let result = trash
             .ok_or_else(|| TrashError::Missing("There is no trash.".to_owned()))
             .and_then(|trash| (trash.0)(item));
-        let items = self.replaced.iter().map(|(item, _)| item);
         match result {
             Ok(()) => Ok(()),
-            Err(TrashError::Missing(_)) if items.clone().all(|item| may_delete.contains(item)) => {
-                Ok(())
+            Err(TrashError::Missing(reason)) => {
+                let items = self.replaced.iter();
+                let items = items
+                    .map(|(path, place)| ExistingItem::new(path, place, self.control))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if items.iter().all(|item| may_delete.contains(item)) {
+                    return Ok(());
+                }
+                Err(Error::NotReplaced {
+                    items,
+                    reason: sentence(&reason),
+                })
             }
-            Err(TrashError::Missing(reason)) => Err(Error::NotReplaced {
-                items: items.cloned().collect(),
-                reason: sentence(&reason),
-            }),
             Err(TrashError::Failed(reason)) => Err(Error::TrashFailed {
-                paths: items.map(|item| item.path.clone()).collect(),
+                paths: self.replaced.iter().map(|(path, _)| path.clone()).collect(),
                 reason: sentence(&reason),
             }),
         }
     }
 
+    /// Keeps all files at their new paths, and deletes the replaced files that are not in the
+    /// trash.
     pub fn finish(mut self) {
         self.moves.clear();
+        if self.has_replaced()
+            && let Err(error) = fs::remove_dir_all(self.staging.replaced_folder())
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            // The end of the hidden folder tries it again.
+            log::warn!("a replaced item remains: {error}");
+        }
     }
 }
 
@@ -360,7 +435,8 @@ mod tests {
         fs::write(staging.path().join("new"), "new").unwrap();
         let new = staging.path().join("new");
 
-        let mut moves = Moves::new(&mut staging);
+        let control = Control::default();
+        let mut moves = Moves::new(&mut staging, &control);
         let error = moves.rename(&new, &path("old")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         moves.put_aside(&path("old")).unwrap();
@@ -369,7 +445,7 @@ mod tests {
         drop(moves);
         assert_eq!(fs::read(path("old")).unwrap(), b"old");
 
-        let mut moves = Moves::new(&mut staging);
+        let mut moves = Moves::new(&mut staging, &control);
         moves.put_aside(&path("old")).unwrap();
         moves.rename(&new, &path("old")).unwrap();
         moves.finish();

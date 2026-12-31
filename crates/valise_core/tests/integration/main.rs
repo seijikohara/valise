@@ -4,6 +4,7 @@
 mod attacks;
 mod common;
 mod creation;
+mod deletion;
 mod disk_images;
 mod editing;
 mod extraction;

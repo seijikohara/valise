@@ -241,7 +241,7 @@ fn restore(staging: &Path, folder: &Path, recovery: &mut Recovery) -> Result<boo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::Moves;
+    use crate::{Control, files::Moves};
 
     /// The state of the disk after a crash. The operation replaced the items "a.txt" and
     /// "b", and only "a.txt" has its new version.
@@ -261,7 +261,8 @@ mod tests {
             let mut staging = Staging::new(&target, Some(&folder.path().join("records"))).unwrap();
             let new = staging.path().join("a.txt");
             fs::write(&new, "new").unwrap();
-            let mut moves = Moves::new(&mut staging);
+            let control = Control::default();
+            let mut moves = Moves::new(&mut staging, &control);
             moves.put_aside(&target.join("a.txt")).unwrap();
             moves.rename(&new, &target.join("a.txt")).unwrap();
             moves.put_aside(&target.join("b")).unwrap();

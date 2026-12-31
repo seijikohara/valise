@@ -314,7 +314,14 @@ pub fn create(
     }?;
     control.check()?;
 
-    let paths = place(&new_paths, folder, options, destination, &mut staging)?;
+    let paths = place(
+        &new_paths,
+        folder,
+        options,
+        destination,
+        &mut staging,
+        control,
+    )?;
     let sizes = paths
         .iter()
         .map(|path| path.metadata().map(|data| data.len()));
@@ -366,8 +373,9 @@ fn place(
     options: &CreateOptions,
     destination: &Path,
     staging: &mut Staging,
+    control: &Control,
 ) -> Result<Vec<PathBuf>, Error> {
-    let mut moves = Moves::new(staging);
+    let mut moves = Moves::new(staging, control);
     if options.replaces {
         // An old part with a higher number would belong to the new archive.
         for path in outputs(destination) {

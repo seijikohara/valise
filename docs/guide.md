@@ -155,7 +155,8 @@ Some volumes, such as network volumes, have no Trash. Valise then asks one more 
 | **Cancel** | The existing items stay, and Valise extracts nothing. |
 | **Delete and replace** | Valise extracts the archive again, and deletes the existing items permanently at the end. |
 
-- **Changed items:** If another program changes an existing item before the deletion, Valise asks again.
+- **Changed items:** If another program changes an existing item before the deletion, Valise asks again. In a folder, Valise checks all items, also their permissions and attributes.
+- **Unreadable folders:** If Valise cannot read a part of an existing folder, Valise does not delete the folder. All existing items stay, and a message shows the reason.
 - **Other errors:** An item can also stay outside the Trash for another reason, such as missing permissions. All existing items then stay, and a message shows the reason.
 
 ### If two items in the archive have the same name

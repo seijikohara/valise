@@ -465,7 +465,7 @@ impl Changes {
 
         volumes.check_unchanged()?;
         control.check()?;
-        let mut moves = Moves::new(&mut staging);
+        let mut moves = Moves::new(&mut staging, control);
         let old = moves.put_aside(&path).map_err(Error::file(&path))?;
         // The list can forbid a move. The move of the old archive proves the opposite.
         if let Some(lists) = options.access_lists {

@@ -114,6 +114,22 @@ pub enum Error {
         /// The explanation of the operating system as a sentence.
         reason: String,
     },
+    /// The volume of an existing item has no Trash, and Valise cannot read the whole item. The
+    /// user cannot allow the deletion of unknown content, so the item stays.
+    #[error(
+        "Valise did not replace “{}”, because the Trash is not available and Valise cannot read \
+         “{}”: {reason} Correct the permissions, or keep the existing items. Then try again",
+        file_name(.item),
+        file_name(.path)
+    )]
+    NotExamined {
+        /// The existing item. It is unchanged.
+        item: PathBuf,
+        /// The part of the item that Valise cannot read.
+        path: PathBuf,
+        /// The explanation of the operating system as a sentence.
+        reason: String,
+    },
     /// An existing item did not move to the Trash of its volume, so the operation did not
     /// replace it.
     #[error(

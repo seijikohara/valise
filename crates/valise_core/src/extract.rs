@@ -104,7 +104,8 @@ pub struct ExtractOptions {
     /// extraction replaces no item, and returns [`Error::NotReplaced`].
     pub trash: Option<Trash>,
     /// The existing items that Valise deletes if their volume has no trash. Ask the
-    /// user after [`Error::NotReplaced`], and pass the items of the error.
+    /// user after [`Error::NotReplaced`], and pass the items of the error. An item that
+    /// changed after the answer stays, and the extraction returns the error again.
     pub may_delete: Vec<ExistingItem>,
     /// Whether the extraction contains the files that macOS made for its own use, such
     /// as "`__MACOSX`". An item in [`Selection::Items`] is always part of it.
@@ -227,8 +228,9 @@ impl Archive {
     /// Returns [`Error::PasswordRequired`] or [`Error::WrongPassword`] for encrypted
     /// items, [`Error::SuspiciousSize`] for a possible trap, and other errors if the
     /// archive is damaged or if the destination is not writable. Returns
-    /// [`Error::ReplacesArchive`], [`Error::NotReplaced`], or [`Error::TrashFailed`] if an
-    /// existing item has to stay. Offer [`ConflictPolicy::KeepBoth`] in these cases.
+    /// [`Error::ReplacesArchive`], [`Error::NotReplaced`], [`Error::NotExamined`], or
+    /// [`Error::TrashFailed`] if an existing item has to stay. Offer
+    /// [`ConflictPolicy::KeepBoth`] in these cases.
     pub fn extract(
         &self,
         selection: &Selection,
@@ -301,7 +303,7 @@ impl Archive {
             options,
             &replaceable,
             quarantine.as_deref(),
-            &mut staging,
+            Moves::new(&mut staging, control),
         )?;
         result.skipped.extend(placed.skipped);
         let placed = placed.items;
@@ -340,10 +342,9 @@ impl Archive {
         options: &ExtractOptions,
         replaceable: &HashSet<PathBuf>,
         quarantine: Option<&[u8]>,
-        staging: &mut Staging,
+        mut moves: Moves<'_>,
     ) -> Result<Placed, Error> {
         let mut placed = Placed::default();
-        let mut moves = Moves::new(staging);
         for item in new_items {
             let target = destination.join(item.file_name().unwrap_or_default());
             if replaceable.contains(&target) && exists(&target) {

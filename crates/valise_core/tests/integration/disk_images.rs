@@ -13,8 +13,8 @@ use valise_core::{
 };
 
 use crate::common::{
-    MODIFIED, directory, extract, file, folder, hard_link, noise, open, run, tar, trash, tree,
-    write,
+    MODIFIED, directory, extract, file, folder, hard_link, no_trash, noise, not_replaced, open,
+    run, tar, trash, tree, write,
 };
 use crate::recovery::end_extraction_early;
 
@@ -115,6 +115,35 @@ fn exfat_keeps_the_quarantine_attribute_of_all_items() {
     assert_eq!(visible(&out), ["single.txt=1", "top/", "top/program=2"]);
     check_quarantine(&volume.folder.path().join("volume/trash"), "single.txt");
     assert_eq!(trash_content().len(), 2, "{:?}", trash_content());
+}
+
+#[test]
+fn exfat_deletes_an_unchanged_folder_after_one_permission() {
+    let volume = Volume::new();
+    let out = volume.path();
+    let folder = folder();
+    let path = folder.path().join("a.tar");
+    write(&path, tar(&[directory("d/"), file("d/new", b"new")]));
+    let archive = open(&path);
+    for name in ["memo.txt", "empty"] {
+        quarantined_file(&out, &format!("d/sub/{name}"), b"");
+    }
+    write(&out.join("d/sub/memo.txt"), "memo");
+    let replace = |may_delete| {
+        let options = ExtractOptions {
+            conflict: ConflictPolicy::Replace,
+            trash: Some(no_trash()),
+            may_delete,
+            ..ExtractOptions::default()
+        };
+        archive.extract(&Selection::All, &out, &options, &Control::default())
+    };
+    let known = not_replaced(replace(Vec::new()).unwrap_err());
+    write(&out.join("d/sub/added.txt"), "added");
+    let items = not_replaced(replace(known.clone()).unwrap_err());
+    assert_ne!(items, known);
+    replace(items).unwrap();
+    assert_eq!(visible(&out), ["d/", "d/new=new"]);
 }
 
 #[test]
