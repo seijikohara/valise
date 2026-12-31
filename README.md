@@ -150,9 +150,9 @@ The user guide lists [everything that Valise stores](docs/guide.md#what-valise-s
 
 | Measurement | Value |
 | --- | --- |
-| Memory with an open archive | 26 MB |
-| CPU time in 10 min without use | 0.01 s |
-| Size of the app | 29 MB |
+| Memory with an open archive | 25 MB |
+| CPU time in 10 min without use | 0.02 s |
+| Size of the app | 31 MB |
 
 <details>
 <summary>Conditions of the measurement</summary>
