@@ -52,7 +52,6 @@ impl PasswordForm {
                 .masked(true)
                 .placeholder("Password")
         });
-        input.update(cx, |input, cx| input.focus(window, cx));
         let subscription = cx.subscribe(&input, |this, _, event, cx| match event {
             InputEvent::PressEnter { .. } => this.submit(cx),
             InputEvent::Change => {
@@ -71,6 +70,11 @@ impl PasswordForm {
         }
     }
 
+    /// Moves the focus to the field.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
     /// Tells the user why the password does not fit.
     pub fn show_error(
         &mut self,
@@ -80,7 +84,7 @@ impl PasswordForm {
     ) {
         self.error = Some(error.into());
         self.is_checking = false;
-        self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.focus(window, cx);
         cx.notify();
     }
 
@@ -149,11 +153,6 @@ pub fn ask(
     cancel: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let form = cx.new(|cx| PasswordForm::new("Unlock", window, cx));
-    if is_wrong {
-        form.update(cx, |form, cx| {
-            form.show_error(Error::WrongPassword.to_string(), window, cx);
-        });
-    }
     let accept = Rc::new(accept);
     window
         .subscribe(&form, cx, move |form, Submit(password), window, cx| {
@@ -182,6 +181,7 @@ pub fn ask(
         })
         .detach();
     let cancel = Rc::new(cancel);
+    let content = form.clone();
     window.open_dialog(cx, move |dialog, window, _| {
         let cancel = cancel.clone();
         dialog
@@ -190,12 +190,20 @@ pub fn ask(
             .centered()
             .overlay_closable(false)
             .entrance(DialogEntrance::FadeSlide)
-            .child(form.clone())
+            .child(content.clone())
             // The key Return belongs to the field, which checks the password.
             .on_ok(|_, _, _| false)
             .on_cancel(move |_, window, cx| {
                 cancel(window, cx);
                 true
             })
+    });
+    // The end of the dialog gives the focus back to the element that had it before.
+    form.update(cx, |form, cx| {
+        if is_wrong {
+            form.show_error(Error::WrongPassword.to_string(), window, cx);
+        } else {
+            form.focus(window, cx);
+        }
     });
 }

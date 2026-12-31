@@ -325,6 +325,7 @@ impl ArchiveView {
                     });
                 } else {
                     let form = cx.new(|cx| PasswordForm::new("Open", window, cx));
+                    form.update(cx, |form, cx| form.focus(window, cx));
                     let subscription =
                         cx.subscribe_in(&form, window, |this, _, Submit(password), window, cx| {
                             let next = this.start_reading(Some(password.clone()), None, window, cx);

@@ -3,6 +3,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use gpui_kit::{Modifiers, TestAppContext, test::TestWindowExt as _};
@@ -310,6 +311,27 @@ fn a_test_asks_for_the_password(cx: &mut TestAppContext) {
     window.input("right");
     window.press("enter");
     assert_eq!(window.notices(), 1);
+}
+
+#[gpui_kit::test]
+fn the_list_has_the_focus_after_the_password(cx: &mut TestAppContext) {
+    /// The library gives the focus back after the movement of a canceled dialog.
+    const MOVEMENT: Duration = Duration::from_millis(250);
+    let (_folder, mut window) = open_encrypted(cx);
+    window.press("cmd-t escape");
+    window.cx.executor().advance_clock(MOVEMENT);
+    window.settle();
+    window.press("home");
+    assert_eq!(window.rows(), ["trip*", "photos", "plan.txt"]);
+    window.press("cmd-t");
+    // A wrong password moves the focus to the field again.
+    for password in ["wrong", "right"] {
+        window.input(password);
+        window.press("enter cmd-a");
+    }
+    window.press("end");
+    assert!(!window.has_dialog());
+    assert_eq!(window.rows(), ["trip", "photos", "plan.txt*"]);
 }
 
 #[gpui_kit::test]
