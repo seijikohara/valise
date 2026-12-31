@@ -141,7 +141,8 @@ impl Read for Recorder {
 }
 
 /// Reads the names in a tar archive a second time. libarchive changes them to the form NFD,
-/// so two different names would look equal.
+/// so two different names would look equal. It also does not tell that an additional header
+/// declares the encoding of a name before a header of GNU tar or of an older program.
 enum StoredNames {
     File(BufReader<VolumeReader>),
     Stream(Rc<RefCell<Recent>>),
@@ -155,8 +156,7 @@ impl StoredNames {
             RecordKind::Symlink(Some(target)) | RecordKind::HardLink(target) => Some(target),
             _ => None,
         };
-        let needs_change =
-            |name: &RawName| matches!(name, RawName::Unicode(name) if !name.is_ascii());
+        let needs_change = |name: &RawName| !name.bytes().is_ascii();
         if !needs_change(&record.name) && !target.as_deref().is_some_and(needs_change) {
             return;
         }
@@ -174,19 +174,25 @@ impl StoredNames {
         let Some(member) = member else {
             return;
         };
-        let restore = |name: &mut RawName, stored: &[u8]| {
-            let (RawName::Unicode(name), Ok(stored)) = (name, std::str::from_utf8(stored)) else {
+        let restore = |name: &mut RawName, stored: &[u8], is_unicode: bool| {
+            if matches!(name, RawName::Bytes(_)) && !is_unicode {
+                return;
+            }
+            let (Ok(found), Ok(stored)) = (
+                std::str::from_utf8(name.bytes()),
+                std::str::from_utf8(stored),
+            ) else {
                 return;
             };
             // libarchive adds "/" to the names of some folders.
             let nfd = |name: &str| name.trim_end_matches('/').nfd().collect::<String>();
-            if nfd(name) == nfd(stored) {
-                stored.clone_into(name);
+            if nfd(found) == nfd(stored) {
+                *name = RawName::Unicode(stored.to_owned());
             }
         };
-        restore(&mut record.name, &member.name());
+        restore(&mut record.name, &member.name(), member.has_unicode_name());
         if let Some(target) = target {
-            restore(target, member.target());
+            restore(target, member.target(), member.has_unicode_target());
         }
     }
 }

@@ -174,6 +174,20 @@ impl Member {
         }
     }
 
+    /// Returns whether an attribute contains the name. The text of an attribute is UTF-8, also
+    /// before a header of an older format.
+    pub fn has_unicode_name(&self) -> bool {
+        [SPARSE_NAME, PATH]
+            .iter()
+            .any(|key| self.attribute(key).is_some())
+    }
+
+    /// Returns whether an attribute contains the target of a link. See
+    /// [`Self::has_unicode_name`].
+    pub fn has_unicode_target(&self) -> bool {
+        self.attribute(LINK_PATH).is_some()
+    }
+
     /// Returns the bytes of the target of a link.
     pub fn target(&self) -> &[u8] {
         self.attribute(LINK_PATH)

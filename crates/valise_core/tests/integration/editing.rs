@@ -12,6 +12,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use encoding_rs::Encoding;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
 use tempfile::TempDir;
 use valise_core::{
@@ -21,8 +22,9 @@ use valise_core::{
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::common::{
-    MODIFIED, TarRecord, directory, extract, file, find, fixture, folder, hard_link, no_trash,
-    noise, not_replaced, open, paths, read, read_with, replace, run, tar, trash, tree, write, zip,
+    MODIFIED, TarRecord, directory, extract, file, find, fixture, folder, hard_link, link,
+    no_trash, noise, not_replaced, open, paths, read, read_with, replace, run, tar, trash, tree,
+    write, zip,
 };
 
 const PASSWORD: &str = "パスワード";
@@ -744,6 +746,120 @@ fn a_tar_archive_keeps_the_owner_the_times_and_the_encoding() {
         numbers.contains("765") && numbers.contains("43"),
         "{numbers}"
     );
+}
+
+/// The magic of the header of a tar archive with its version: GNU tar, and a program from
+/// before the format ustar.
+const OTHER_MAGICS: [&[u8; 8]; 2] = [b"ustar  \0", &[0; 8]];
+
+/// Creates a tar archive with another magic. The names in `records` get another encoding.
+fn encoded_tar(records: &[TarRecord<'_>], encoding: &'static Encoding, magic: &[u8; 8]) -> Vec<u8> {
+    let encode = |text: &[u8]| {
+        let text = std::str::from_utf8(text).unwrap();
+        encoding.encode(text).0.into_owned()
+    };
+    let names: Vec<_> = records
+        .iter()
+        .map(|record| (encode(record.name), encode(record.target)))
+        .collect();
+    let mut data = Vec::new();
+    for (record, (name, target)) in records.iter().zip(&names) {
+        let mut item = tar(&[TarRecord {
+            name,
+            target,
+            ..*record
+        }]);
+        item.truncate(item.len() - 1024);
+        item[257..265].copy_from_slice(magic);
+        item[148..156].fill(b' ');
+        let sum: u32 = item[..512].iter().map(|byte| u32::from(*byte)).sum();
+        item[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        data.extend(item);
+    }
+    data.resize(data.len() + 1024, 0);
+    data
+}
+
+#[test]
+fn an_old_tar_archive_with_another_encoding_accepts_unicode_names() {
+    let kept = [file("予定表.txt", b"plan"), link("近道", "資料/報告書.txt")];
+    let records = [
+        directory("資料/"),
+        file("資料/報告書.txt", b"report"),
+        file("abc.txt", b"letters"),
+        file("メモ.txt", b"memo"),
+        hard_link("別名.txt", "メモ.txt"),
+        kept[0],
+        kept[1],
+    ];
+    let long = format!("{}.txt", "長い名前".repeat(12));
+    let changed_names = [
+        ("abc.txt", "議事録.txt", "議事録.txt"),
+        ("abc.txt", long.as_str(), long.as_str()),
+        ("メモ.txt", "めも.txt", "めも.txt"),
+        ("メモ.txt", "memo.txt", "memo.txt"),
+        ("別名.txt", "ほかの名前.txt", "ほかの名前.txt"),
+        ("資料", "docs", "docs/報告書.txt"),
+        ("資料", "書類", "書類/報告書.txt"),
+    ];
+    for encoding in [encoding_rs::SHIFT_JIS, encoding_rs::EUC_JP] {
+        for (number, magic) in OTHER_MAGICS.into_iter().enumerate() {
+            for (index, (name, new_name, listed)) in changed_names.into_iter().enumerate() {
+                // Valise reads the names of a compressed archive from the memory.
+                let is_compressed = (index + number) % 2 == 0;
+                let case = format!("{} {magic:?} {name} {new_name}", encoding.name());
+                let folder = folder();
+                let root = folder.path();
+                let mut path = root.join("a.tar");
+                write(&path, encoded_tar(&records, encoding, magic));
+                if is_compressed {
+                    run(root, "gzip", &["a.tar"]);
+                    path = root.join("a.tar.gz");
+                }
+                let archive = open(&path);
+                let mut expected: Vec<_> = paths(&archive)
+                    .into_iter()
+                    .map(|path| match path.strip_prefix(name) {
+                        Some(rest) => format!("{new_name}{rest}"),
+                        None => path,
+                    })
+                    .collect();
+                expected.sort_unstable();
+                let mut changes = changes(&archive);
+                changes.rename(find(&archive, name), new_name).unwrap();
+                save(&changes, &options(root)).unwrap_or_else(|error| panic!("{case}: {error}"));
+
+                let archive = open(&path);
+                assert_eq!(paths(&archive), expected, "{case}");
+                assert_eq!(read(&archive, "予定表.txt"), b"plan", "{case}");
+                let memo = if name == "メモ.txt" {
+                    new_name
+                } else {
+                    "メモ.txt"
+                };
+                assert_eq!(read(&archive, memo), b"memo", "{case}");
+                let linked = if name == "別名.txt" {
+                    new_name
+                } else {
+                    "別名.txt"
+                };
+                let linked = archive.entry(find(&archive, linked));
+                assert_eq!(linked.link_target.as_deref(), Some(memo), "{case}");
+                let shortcut = archive.entry(find(&archive, "近道"));
+                assert_eq!(shortcut.link_target.as_deref(), Some("資料/報告書.txt"));
+
+                let list = run(root, "/usr/bin/tar", &["-tf", path.to_str().unwrap()]);
+                assert!(list.lines().any(|line| line == listed), "{case}: {list}");
+                if is_compressed {
+                    run(root, "gzip", &["-d", "a.tar.gz"]);
+                }
+                let data = fs::read(root.join("a.tar")).unwrap();
+                let mut blocks = encoded_tar(&kept, encoding, magic);
+                blocks.truncate(blocks.len() - 1024);
+                assert!(contains(&data, &blocks), "{case}");
+            }
+        }
+    }
 }
 
 #[test]
