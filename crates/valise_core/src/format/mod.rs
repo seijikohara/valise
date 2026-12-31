@@ -155,7 +155,11 @@ pub(crate) struct Listing {
 /// The structure of the file. It tells how to write a changed copy of the archive.
 #[derive(Clone, Debug)]
 pub(crate) enum Container {
-    Zip,
+    Zip {
+        /// The number of items whose path a later item also has. The crate `zip` returns
+        /// only the latest item with a path.
+        earlier_items: usize,
+    },
     SevenZip {
         archive: Arc<sevenz_rust2::Archive>,
         /// Whether the list of the content is encrypted.

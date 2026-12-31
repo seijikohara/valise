@@ -119,7 +119,7 @@ impl Archive {
             "Valise cannot change a damaged archive".to_owned()
         } else {
             match self.container() {
-                Container::Zip | Container::SevenZip { .. } | Container::Tar { .. } => {
+                Container::Zip { .. } | Container::SevenZip { .. } | Container::Tar { .. } => {
                     return Ok(());
                 }
                 Container::OtherTar => {
@@ -261,6 +261,36 @@ impl Changes {
         names
             .filter(|name| taken.contains_key(&key(name)))
             .collect()
+    }
+
+    /// Returns the number of items inside the folders that [`Self::add`] would replace. The
+    /// new items do not combine with the content of a replaced folder.
+    pub fn replaced_content(&self, paths: &[PathBuf], folder: Option<EntryId>) -> usize {
+        let taken = self.taken(self.stable_folder(folder));
+        let names = paths.iter().filter_map(|path| file_name(path));
+        let names: HashSet<String> = names.map(|name| key(&name)).collect();
+        let replaced = names.iter().filter_map(|name| *taken.get(name)?);
+        let mut rest: Vec<EntryId> = replaced.collect();
+        let mut count = 0;
+        while let Some(id) = rest.pop() {
+            let children = self.archive.entry(id).children.iter();
+            let children = children.filter(|id| !self.removed.contains(id));
+            let additions = self.additions.iter();
+            let additions = additions.filter(|addition| addition.folder == Some(id));
+            count += children.clone().count() + additions.count();
+            rest.extend(children);
+        }
+        count
+    }
+
+    /// Returns the number of items that [`Self::save`] drops without a request of the user.
+    /// A ZIP archive can contain earlier items with the path of a later one. The list of
+    /// the archive does not contain them, and a copy keeps only the latest one.
+    pub fn dropped_items(&self) -> usize {
+        match self.archive.container() {
+            Container::Zip { earlier_items } => *earlier_items,
+            _ => 0,
+        }
     }
 
     /// Adds files and folders with their content. A name that exists in the folder gets a
@@ -582,7 +612,7 @@ impl Changes {
         let mut file = output
             .into_inner()
             .map_err(|error| job.fail(error.into_error()))?;
-        if matches!(archive.container(), Container::Zip) {
+        if matches!(archive.container(), Container::Zip { .. }) {
             zip::restore_flags(job, archive, plan, &mut file)?;
         }
         // The old archive can be the only other copy, and the trash is not a must.

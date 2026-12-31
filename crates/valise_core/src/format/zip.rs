@@ -28,6 +28,8 @@ pub(crate) use super::zip_volumes::extra_fields;
 
 /// The size of the buffer between the file and the decoder.
 const BUFFER_SIZE: usize = 128 * 1024;
+/// The first bytes of a record in the central directory.
+const RECORD_START: &[u8] = b"PK\x01\x02";
 /// The length of a record without its texts.
 const RECORD_LENGTH: usize = 46;
 
@@ -125,7 +127,9 @@ pub(super) fn list(
         records: list.records,
         format: "ZIP".to_owned(),
         damage: None,
-        container: Container::Zip,
+        container: Container::Zip {
+            earlier_items: count_records(&directory).saturating_sub(metadata.len()),
+        },
         decoder: Box::new(ZipDecoder {
             metadata,
             joined,
@@ -133,6 +137,22 @@ pub(super) fn list(
             has_strong_encryption,
         }),
     })
+}
+
+/// Returns the number of records at the start of a central directory.
+fn count_records(directory: &[u8]) -> usize {
+    let mut rest = directory;
+    let mut count = 0;
+    while rest.starts_with(RECORD_START) {
+        let texts = [28, 30, 32].map(|position| read_u16(rest, position).map(usize::from));
+        let length = texts.into_iter().flatten().sum::<usize>() + RECORD_LENGTH;
+        let Some(next) = rest.get(length..) else {
+            break;
+        };
+        rest = next;
+        count += 1;
+    }
+    count
 }
 
 /// Opens an archive in one file for a copy of its compressed data.

@@ -943,6 +943,53 @@ fn a_new_item_replaces_another_one_or_gets_a_number() {
 }
 
 #[test]
+fn a_replaced_folder_loses_its_content() {
+    let (folder, path) = sample("a.zip");
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    let docs = [folder.path().join("docs")];
+    // The folder contains a.txt, tool, link, and b with two files.
+    assert_eq!(changes.replaced_content(&docs, None), 6);
+    changes.remove(find(&archive, "docs/tool"));
+    let new = [folder.path().join("new/c.txt"), folder.path().join("new")];
+    changes.add(&new, Some(find(&archive, "docs/b")), false);
+    assert_eq!(changes.replaced_content(&docs, None), 7);
+    // A file has no content, and an added folder is not in the archive.
+    let docs = Some(find(&archive, "docs"));
+    assert_eq!(changes.replaced_content(&["/a.txt".into()], docs), 0);
+    let inner = Some(find(&archive, "docs/b"));
+    assert_eq!(changes.replaced_content(&["/new".into()], inner), 0);
+}
+
+#[test]
+fn an_archive_tells_how_many_hidden_items_a_change_drops() {
+    let folder = folder();
+    let path = folder.path().join("a.zip");
+    let files: [(&str, &[u8]); 4] = [
+        ("a.txt", b"first"),
+        ("b.txt", b"second"),
+        ("c.txt", b"third"),
+        ("d.txt", b"other"),
+    ];
+    let mut data = zip(&files);
+    write(&path, &data);
+    assert_eq!(changes(&open(&path)).dropped_items(), 0);
+    for name in [b"b.txt", b"c.txt"] {
+        replace(&mut data, name, b"a.txt");
+    }
+    write(&path, data);
+    let archive = open(&path);
+    assert_eq!(paths(&archive), ["a.txt", "d.txt"]);
+    let mut changes = changes(&archive);
+    assert_eq!(changes.dropped_items(), 2);
+    changes.rename(find(&archive, "d.txt"), "e.txt").unwrap();
+    save(&changes, &options(folder.path())).unwrap();
+    let archive = open(&path);
+    assert_eq!(read(&archive, "a.txt"), b"third");
+    assert_eq!(Changes::new(archive).unwrap().dropped_items(), 0);
+}
+
+#[test]
 fn the_exclusions_concern_only_the_content_of_an_added_folder() {
     let folder = folder();
     let root = folder.path();
