@@ -109,7 +109,7 @@ impl ArchiveView {
     }
 
     /// Lists the new files with a button for each one. The first line tells how many items
-    /// stay outside.
+    /// stay outside. The user cannot select a line, so the component `List` does not fit.
     fn render_additions(
         &self,
         changes: &Changes,

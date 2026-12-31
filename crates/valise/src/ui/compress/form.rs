@@ -95,6 +95,8 @@ impl CompressView {
             }))
     }
 
+    /// Lists the items for the archive. The user cannot select a row, so the component `List`
+    /// does not fit.
     fn render_items(&self, is_editing: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let rows = self.form.items.iter().enumerate().map(|(index, path)| {

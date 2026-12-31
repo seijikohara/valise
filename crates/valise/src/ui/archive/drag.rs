@@ -57,6 +57,7 @@ struct Drop {
     on_end: OnEnd,
 }
 
+/// The label follows the pointer. The library has no component for a dragged item.
 impl Render for Label {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();

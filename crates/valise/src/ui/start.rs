@@ -188,6 +188,8 @@ fn render_case(cx: &App) -> impl IntoElement + use<> {
         )
 }
 
+/// Shows an archive in the list. The row has two buttons, so the component `List` with one
+/// action for each row does not fit.
 fn recent_archive(index: usize, path: PathBuf, cx: &App) -> AnyElement {
     let name = format::name(&path);
     let location = caption(format::location(&path), cx);

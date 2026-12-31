@@ -106,6 +106,10 @@ pub fn icon(listing: &Listing, id: EntryId, is_open: bool) -> IconName {
 }
 
 impl ArchiveView {
+    /// Shows the items in rows with columns.
+    ///
+    /// The component `DataTable` does not tell VoiceOver the level of a row, and the
+    /// component `Tree` has no columns.
     pub(super) fn render_list(
         &self,
         content: &Arc<Loaded>,

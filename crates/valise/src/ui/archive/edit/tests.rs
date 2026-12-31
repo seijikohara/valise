@@ -217,6 +217,11 @@ fn the_items_outside_of_a_new_folder_have_an_explanation(cx: &mut TestAppContext
     window.add(vec![photos]);
     window.click("show-left-out");
     assert!(window.has_dialog());
+    let names = window.accessible_names("ListItem");
+    let reason = "The settings exclude the name";
+    for name in ["new photos/.DS_Store", "new photos/raw/._c.jpg"] {
+        assert!(names.contains(&format!("{name}. {reason}")), "{names:?}");
+    }
     window.click("done");
     // The list follows the changes and the settings.
     window.click(("discard-addition", 1_usize));

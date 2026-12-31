@@ -407,6 +407,8 @@ impl CompressView {
         status_bar(content, [create]).px(px(PADDING)).py_2()
     }
 
+    /// Shows the new archive. The component `Empty` explains missing content, so it does not
+    /// fit a result.
     fn render_result(creation: &Creation, cx: &App) -> impl IntoElement + use<> {
         let name = creation.paths.first().map(|path| format::name(path));
         let mut size = format::size(creation.archive_size);

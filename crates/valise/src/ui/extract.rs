@@ -375,6 +375,8 @@ impl ExtractView {
         self.set_state(&path, state, cx);
     }
 
+    /// Shows an archive with its progress. The user cannot select a row, so the component
+    /// `List` does not fit.
     fn render_row(&self, position: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let name = format::name(&row.path);
         let theme = cx.theme();
