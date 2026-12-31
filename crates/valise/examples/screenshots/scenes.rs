@@ -267,6 +267,19 @@ pub const OTHER: &[(&str, Draw)] = &[
         scene.press("down down down")?;
         scene.picture()
     }),
+    ("other-large-encoding", |home, appearance| {
+        let path = demo::japanese(home)?;
+        let mut scene = Scene::open(
+            large_text(),
+            archive::MIN_WINDOW_SIZE,
+            appearance,
+            |window, cx| ArchiveView::new(path, window, cx),
+        )?;
+        scene.act(SelectEncoding)?;
+        // The list scrolls to the selected encoding.
+        scene.press("tab down down down down down")?;
+        scene.picture()
+    }),
     ("other-large-content", |home, appearance| {
         let mut scene = archive(&demo::trip(home)?, large_text(), appearance)?;
         scene.press("down down down down down right down")?;

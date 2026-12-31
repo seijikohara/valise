@@ -25,8 +25,9 @@ use crate::{
 
 /// The widest line of an explanation.
 const EXPLANATION_WIDTH: f32 = 440.;
-/// The space for the focus ring of a button. The component `StatusBar` cuts its content.
-const FOCUS_RING: f32 = 3.;
+/// The space for the focus ring of a control. A scrolling element and the component
+/// `StatusBar` cut their content.
+pub const FOCUS_RING: f32 = 3.;
 
 /// Shows secondary information.
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {

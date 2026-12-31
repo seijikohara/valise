@@ -16,8 +16,8 @@ use std::{collections::HashSet, path::PathBuf, sync::Arc};
 use gpui_kit::{
     AnyElement, App, AppContext as _, AsyncWindowContext, Context, Div, Entity, ExternalPaths,
     FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
-    Pixels, Render, ScrollStrategy, SharedString, Size, Stateful, Styled as _, Subscription,
-    UniformListScrollHandle, Window,
+    Pixels, Render, ScrollHandle, ScrollStrategy, SharedString, Size, Stateful, Styled as _,
+    Subscription, UniformListScrollHandle, Window,
     component::{
         alert::AlertVariant,
         empty::EmptyContent,
@@ -77,6 +77,7 @@ pub struct ArchiveView {
     /// The number of the latest list. The result of an earlier one can arrive late.
     generation: usize,
     shows_encodings: bool,
+    encoding_scroll: ScrollHandle,
     /// Whether the user selects a folder for the items.
     selects_folder: bool,
     job: Option<Entity<ExtractJob>>,
@@ -174,6 +175,7 @@ impl ArchiveView {
             decoding: None,
             generation: 0,
             shows_encodings: false,
+            encoding_scroll: ScrollHandle::new(),
             selects_folder: false,
             job: None,
             check: None,

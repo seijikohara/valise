@@ -337,16 +337,10 @@ fn the_list_has_the_focus_after_the_password(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_names_change_with_the_encoding(cx: &mut TestAppContext) {
     let folder = folder();
-    let path = folder.path().join("a.zip");
-    let (name, _, _) = encoding_rs::SHIFT_JIS.encode("京都旅行の写真の一覧.txt");
-    fs::write(&path, raw_zip(&name)).unwrap();
-    let mut window = open_file(path, cx);
+    let mut window = open_japanese(folder.path(), cx);
     assert_eq!(window.rows(), ["京都旅行の写真の一覧.txt"]);
     window.press("down");
-    window
-        .cx
-        .update(|window, cx| window.dispatch_action(Box::new(SelectEncoding), cx));
-    window.settle();
+    window.show_encodings();
     window.click(("encoding", 6_usize));
     let rows = window.rows();
     assert!(
@@ -356,6 +350,93 @@ fn the_names_change_with_the_encoding(cx: &mut TestAppContext) {
     // The selection of the user survives a new reading.
     window.press("cmd-r");
     assert_eq!(window.rows(), rows);
+}
+
+/// Opens an archive whose names are in Shift_JIS.
+fn open_japanese(folder: &Path, cx: &mut TestAppContext) -> TestWindow<ArchiveView> {
+    let path = folder.join("a.zip");
+    let (name, _, _) = encoding_rs::SHIFT_JIS.encode("京都旅行の写真の一覧.txt");
+    fs::write(&path, raw_zip(&name)).unwrap();
+    open_file(path, cx)
+}
+
+impl TestWindow<ArchiveView> {
+    fn show_encodings(&mut self) {
+        self.cx
+            .update(|window, cx| window.dispatch_action(Box::new(SelectEncoding), cx));
+        self.settle();
+    }
+
+    fn encoding(&self) -> NameEncoding {
+        self.read(|view, _| view.listing().unwrap().archive().encoding().unwrap())
+    }
+}
+
+#[gpui_kit::test]
+fn the_arrows_compare_the_encodings(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    window.show_encodings();
+    let names = window.accessible_names("RadioButton");
+    assert_eq!(names.len(), NameEncoding::ALL.len());
+    assert!(
+        names[1].ends_with("(Shift_JIS): 京都旅行の写真の一覧.txt"),
+        "{names:?}"
+    );
+    // One step leads to the current encoding. The list stays open while the names change.
+    window.press("tab");
+    assert_eq!(window.focused_role().as_deref(), Some("RadioButton"));
+    for (key, encoding) in [
+        ("down", NameEncoding::ALL[2]),
+        ("up", NameEncoding::ALL[1]),
+        ("up", NameEncoding::ALL[0]),
+    ] {
+        window.press(key);
+        assert_eq!(window.encoding(), encoding, "{key}");
+        assert!(window.has(("encoding", 0_usize)), "{key}");
+    }
+    window.press("escape");
+    assert!(!window.has(("encoding", 0_usize)));
+}
+
+#[gpui_kit::test]
+fn a_click_on_an_encoding_closes_the_list(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    // The second encoding is the current one.
+    for index in [1_usize, 6] {
+        window.show_encodings();
+        window.click(("encoding", index));
+        assert!(!window.has(("encoding", index)), "{index}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_last_selection_of_an_encoding_wins(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    let view = window.view.clone();
+    window.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            // The second selection arrives before the names have the first encoding.
+            view.set_encoding(NameEncoding::Cp437, window, cx);
+            view.set_encoding(NameEncoding::ShiftJis, window, cx);
+        });
+    });
+    window.settle();
+    assert_eq!(window.encoding(), NameEncoding::ShiftJis);
+}
+
+#[gpui_kit::test]
+fn the_unsaved_changes_keep_the_encoding(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    window.press("down cmd-backspace");
+    window.show_encodings();
+    window.press("tab down");
+    assert_eq!(window.encoding(), NameEncoding::ALL[1]);
+    assert_eq!(window.notices(), 1);
+    assert!(!window.has(("encoding", 0_usize)));
 }
 
 #[gpui_kit::test]
