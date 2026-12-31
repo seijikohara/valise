@@ -29,7 +29,7 @@ use crate::{
     archive::BUFFER_SIZE,
     control::Meter,
     create::{FoundItem, Job, METADATA_FOLDER, Source, Sources, Unreadable, measure},
-    files::{Moves, copy_attributes, numbered},
+    files::{Moves, copy_attributes, numbered, sync},
     format::{Container, Flow, Wanted},
     mac_metadata,
     safety::split_path,
@@ -616,7 +616,7 @@ impl Changes {
             zip::restore_flags(job, archive, plan, &mut file)?;
         }
         // The old archive can be the only other copy, and the trash is not a must.
-        file.sync_all().map_err(|error| job.fail(error))?;
+        sync(&file).map_err(|error| job.fail(error))?;
         Ok(digest)
     }
 

@@ -29,7 +29,7 @@ use crate::{
     Archive, Control, Entry, EntryId, EntryKind, Error, ExistingItem, MacMetadata, Refusal, Trash,
     archive::{BUFFER_SIZE, check_found},
     control::Meter,
-    files::{Moves, create_unique, exists, identity},
+    files::{Moves, create_unique, exists, identity, is_unsupported},
     format::{Data, Flow, Wanted},
     mac_metadata::{self, Start},
     safety::{Found, LONGEST_PATH, resolve_link},
@@ -1198,14 +1198,6 @@ fn quarantine(path: &Path) -> Option<Vec<u8>> {
     let length = rustix::fs::getxattr(path, QUARANTINE, &mut value[..]).ok()?;
     value.truncate(length);
     Some(value)
-}
-
-/// Returns whether the volume does not support a function.
-fn is_unsupported(error: &io::Error) -> bool {
-    matches!(
-        Errno::from_io_error(error),
-        Some(Errno::NOTSUP | Errno::OPNOTSUPP)
-    )
 }
 
 fn set_quarantine(file: &File, value: Option<&[u8]>) -> io::Result<()> {

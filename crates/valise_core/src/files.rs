@@ -12,7 +12,7 @@ use std::{
 
 use rustix::{
     fs::{CWD, RenameFlags, XattrFlags, getxattr, listxattr, setxattr},
-    io::Errno,
+    io::{Errno, retry_on_intr},
 };
 use unicode_normalization::UnicodeNormalization as _;
 
@@ -410,9 +410,85 @@ pub fn numbered(path: &Path, number: usize, is_folder: bool) -> PathBuf {
     path.with_file_name(format!("{stem} {number}{extension}"))
 }
 
+/// Waits until the disk contains the data of a file.
+pub fn sync(file: &File) -> io::Result<()> {
+    flush(
+        || file.sync_all(),
+        || retry_on_intr(|| rustix::fs::fsync(file)),
+    )
+}
+
+/// Calls `full`, which also empties the memory of the disk. Some file systems have no such
+/// function, for example SMB with many servers. Then the function calls `ordinary`.
+fn flush(
+    full: impl FnOnce() -> io::Result<()>,
+    ordinary: impl FnOnce() -> Result<(), Errno>,
+) -> io::Result<()> {
+    match full() {
+        // The file system of WebDAV returns `NOTTY`.
+        Err(error)
+            if is_unsupported(&error) || Errno::from_io_error(&error) == Some(Errno::NOTTY) =>
+        {
+            Ok(ordinary()?)
+        }
+        result => result,
+    }
+}
+
+/// Returns whether a file system does not support a function.
+pub fn is_unsupported(error: &io::Error) -> bool {
+    matches!(
+        Errno::from_io_error(error),
+        Some(Errno::NOTSUP | Errno::OPNOTSUPP)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_volume_without_a_full_flush_gets_an_ordinary_flush() {
+        for error in [Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOTTY] {
+            let full = || Err(error.into());
+            flush(full, || Ok(())).unwrap();
+            let result = flush(full, || Err(Errno::IO));
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(5), "{error}");
+        }
+    }
+
+    #[test]
+    fn another_error_of_a_full_flush_stays_an_error() {
+        let ordinary = || -> Result<(), Errno> { panic!("an ordinary flush") };
+        flush(|| Ok(()), ordinary).unwrap();
+        // The file system of SMB returns `INVAL` after the loss of an open file.
+        for error in [
+            Errno::IO,
+            Errno::NOSPC,
+            Errno::DQUOT,
+            Errno::INVAL,
+            Errno::NODEV,
+        ] {
+            let result = flush(|| Err(error.into()), ordinary);
+            assert_eq!(
+                result.unwrap_err().raw_os_error(),
+                Some(error.raw_os_error())
+            );
+        }
+    }
+
+    #[test]
+    fn the_file_systems_of_macos_accept_a_flush() {
+        let file = tempfile::tempfile().unwrap();
+        sync(&file).unwrap();
+        // The file system of `/dev/fd` has no full flush, as many servers.
+        let folder = File::open("/dev/fd").unwrap();
+        let error = folder.sync_all().unwrap_err();
+        assert!(is_unsupported(&error), "{error}");
+        sync(&folder).unwrap();
+        // A full flush of `/dev/null` has another error.
+        sync(&File::open("/dev/null").unwrap()).unwrap_err();
+    }
 
     #[test]
     fn adds_the_number_before_the_extension() {
