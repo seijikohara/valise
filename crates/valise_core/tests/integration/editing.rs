@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, FileTimes},
-    io::Write as _,
+    io::{Cursor, Write as _},
     os::{
         macos::fs::FileTimesExt as _,
         unix::fs::{PermissionsExt as _, symlink},
@@ -17,7 +17,7 @@ use valise_core::{
     AccessLists, Archive, Changes, Control, CreateFormat, CreateOptions, EditOptions, EntryKind,
     Error, LeftOutItem, LeftOutReason, OpenOptions, Saved, Trash, TrashError, create,
 };
-use zip::{ZipWriter, write::SimpleFileOptions};
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::common::{
     MODIFIED, TarRecord, directory, extract, file, find, fixture, folder, hard_link, no_trash,
@@ -267,6 +267,70 @@ fn an_encrypted_archive_keeps_its_password() {
         let content = fs::read(&path).unwrap();
         assert!(!content.windows(5).any(|part| part == b"third"));
     }
+}
+
+#[test]
+fn a_large_file_proves_the_password_before_the_change() {
+    // More than 1 MiB, which was once the limit of the test.
+    let large = noise((1 << 20) + 1);
+    for format in [CreateFormat::Zip, CreateFormat::SevenZip] {
+        let folder = folder();
+        let root = folder.path();
+        write(&root.join("large.bin"), &large);
+        write(&root.join("larger.bin"), [&large[..], b"x"].concat());
+        write(&root.join("new.txt"), "new");
+        let path = root.join(format!("a.{}", format.extension()));
+        let create_options = CreateOptions {
+            format,
+            password: Some(PASSWORD.to_owned()),
+            ..CreateOptions::default()
+        };
+        let items = ["large.bin", "larger.bin"].map(|name| root.join(name));
+        create(&items, &path, &create_options, &Control::default()).unwrap();
+        let archive = open(&path);
+        let mut changes = changes(&archive);
+        changes.remove(find(&archive, "large.bin"));
+        changes.remove(find(&archive, "larger.bin"));
+        changes.add(&[root.join("new.txt")], None, false);
+        let options = |password: &str| EditOptions {
+            password: Some(password.to_owned()),
+            ..options(root)
+        };
+        let error = save(&changes, &options("wrong")).unwrap_err();
+        assert!(matches!(error, Error::WrongPassword), "{format:?}: {error}");
+        save(&changes, &options(PASSWORD)).unwrap();
+        let data = read_with(&open(&path), "new.txt", Some(PASSWORD)).unwrap();
+        assert_eq!(data, b"new");
+    }
+}
+
+#[test]
+fn a_new_file_needs_a_proven_password() {
+    let (folder, path) = encrypted(CreateFormat::Zip, false);
+    let mut data = fs::read(&path).unwrap();
+    let mut source = ZipArchive::new(Cursor::new(data.clone())).unwrap();
+    for index in 0..source.len() {
+        let file = source.by_index_raw(index).unwrap();
+        if file.is_file() {
+            // The data ends with the authentication code of WinZip AES.
+            let end = file.data_start().unwrap() + file.compressed_size();
+            data[usize::try_from(end).unwrap() - 1] ^= 1;
+        }
+    }
+    write(&path, &data);
+    let archive = open(&path);
+    let options = EditOptions {
+        password: Some(PASSWORD.to_owned()),
+        ..options(folder.path())
+    };
+    let mut changes = changes(&archive);
+    changes.add(&[folder.path().join("c.txt")], None, false);
+    let error = save(&changes, &options).unwrap_err();
+    assert!(
+        error.to_string().contains("cannot check the password"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), data);
 }
 
 #[test]

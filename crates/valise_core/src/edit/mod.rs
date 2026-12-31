@@ -26,16 +26,12 @@ use crate::{
     control::Meter,
     create::{FoundItem, Job, METADATA_FOLDER, Source, Sources, Unreadable, measure},
     files::{Moves, copy_attributes, numbered},
-    format::Container,
+    format::{Container, Flow, Wanted},
     mac_metadata,
     safety::split_path,
     staging::Staging,
     tree::to_nfc,
 };
-
-/// The largest file that tests the password before the work starts, in bytes. The check at
-/// the end tests all files.
-const PASSWORD_TEST_SIZE: u64 = 1 << 20;
 
 /// Changes of the content of an archive that are not saved yet.
 ///
@@ -467,23 +463,50 @@ impl Changes {
         })
     }
 
-    /// Reads the smallest encrypted file. A wrong password then costs no time.
+    /// Reads the smallest encrypted file to its end. Only the end proves the password, and a
+    /// new file with another password would be lost for the user.
     fn test_password(&self, password: Option<&str>, control: &Control) -> Result<(), Error> {
         let archive = &self.archive;
-        let size = |id: &EntryId| archive.entry(*id).size.unwrap_or(u64::MAX);
-        let is_candidate = |id: &EntryId| {
-            let entry = archive.entry(*id);
-            entry.is_encrypted && entry.kind == EntryKind::File && size(id) <= PASSWORD_TEST_SIZE
-        };
-        let Some(id) = archive.ids().filter(is_candidate).min_by_key(size) else {
-            return Ok(());
-        };
-        let limit = usize::try_from(PASSWORD_TEST_SIZE).unwrap_or(usize::MAX);
-        match archive.read(id, limit, password, control) {
-            // The user can remove a damaged file.
-            Ok(_) | Err(Error::Damaged { .. } | Error::Unsupported(_)) => Ok(()),
-            Err(error) => Err(error),
+        let mut files: Vec<(Option<u64>, usize)> = archive
+            .ids()
+            .map(|id| archive.entry(id))
+            .filter(|entry| entry.is_encrypted && entry.kind == EntryKind::File)
+            .filter_map(|entry| Some((entry.size, entry.record?)))
+            .collect();
+        // The old encryption of ZIP has no reliable check for an empty file.
+        files.sort_unstable_by_key(|(size, record)| (size.unwrap_or(0) == 0, *size, *record));
+        let mut buffer = vec![0; BUFFER_SIZE];
+        for (_, record) in files {
+            let mut wanted = Wanted::new([record]);
+            let reader = archive.volumes().reader(control);
+            let mut is_proven = false;
+            let result = archive.visit(
+                reader,
+                &mut wanted,
+                password,
+                control,
+                false,
+                &mut |_, read| {
+                    while read(&mut buffer)? > 0 {}
+                    is_proven = true;
+                    Ok(Flow::Stop)
+                },
+            );
+            match result {
+                Ok(()) if is_proven => return Ok(()),
+                // Another file can prove the password. The user can remove a damaged file.
+                Ok(()) | Err(Error::Damaged { .. } | Error::Unsupported(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
+        if self.additions.is_empty() {
+            return Ok(());
+        }
+        Err(Error::Unsupported(
+            "Valise cannot check the password, because no encrypted file of the archive is \
+             readable. Create a new archive for the new files"
+                .to_owned(),
+        ))
     }
 
     /// Finds the new files with their paths in the archive. The user knows the names of the
