@@ -10,7 +10,9 @@ use gpui_kit::{
         alert::{Alert, AlertVariant},
         button::{Button, ButtonVariants as _},
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
+        form::{Field, Form},
         h_flex,
+        input::Input,
         radio::{Radio, RadioGroup},
         spinner::Spinner,
         status_bar::StatusBar,
@@ -142,6 +144,26 @@ pub fn choice(
         .role(Role::Group)
         .aria_label(label)
         .child(group)
+}
+
+/// Shows a text field with the button that uses its text. The line below has an
+/// explanation, or tells what is wrong.
+pub fn field_with_button(
+    input: Input,
+    button: Button,
+    explanation: &'static str,
+    error: Option<SharedString>,
+) -> Form {
+    let line = h_flex()
+        .w_full()
+        .gap_2()
+        .child(div().flex_1().min_w_0().child(input))
+        .child(button);
+    let field = Field::new().child(line).description(explanation);
+    Form::vertical().child(match error {
+        Some(error) => field.error(error),
+        None => field,
+    })
 }
 
 /// Shows a status and its buttons at the end of a window. The status fills the line
