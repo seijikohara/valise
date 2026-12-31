@@ -382,6 +382,38 @@ fn a_zip_archive_keeps_its_comment_and_the_encoding_of_other_names() {
     assert_eq!(data.windows(4).filter(|part| part == name).count(), 2);
 }
 
+#[test]
+fn a_renamed_item_of_zip_keeps_the_bytes_of_its_comment() {
+    // The program of the sender wrote the comment "資料" in Shift JIS.
+    const COMMENT: &[u8] = b"\x8e\x91\x97\xbf";
+    let folder = folder();
+    let path = folder.path().join("a.zip");
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    for name in ["a", "b", "c"] {
+        let options = SimpleFileOptions::default().into_full_options();
+        let options = options.with_file_comment("####");
+        writer.start_file(name, options).unwrap();
+        writer.write_all(name.as_bytes()).unwrap();
+    }
+    let mut data = writer.finish().unwrap().into_inner();
+    replace(&mut data, b"####", COMMENT);
+    write(&path, &data);
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    changes.rename(find(&archive, "a"), "一").unwrap();
+    changes.remove(find(&archive, "c"));
+    changes.rename(find(&archive, "b"), "c").unwrap();
+    save(&changes, &options(folder.path())).unwrap();
+    let archive = open(&path);
+    assert_eq!(paths(&archive), ["c", "一"]);
+    assert_eq!(read(&archive, "一"), b"a");
+    assert_eq!(read(&archive, "c"), b"b");
+    let mut source = ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+    for index in 0..2 {
+        assert_eq!(source.by_index_raw(index).unwrap().comment_raw(), COMMENT);
+    }
+}
+
 /// Writes a tar archive, and returns its path.
 fn write_tar(folder: &Path, records: &[TarRecord<'_>]) -> PathBuf {
     let path = folder.join("a.tar");

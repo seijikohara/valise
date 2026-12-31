@@ -16,7 +16,7 @@ use zip::{
 use super::{
     Container, Data, Decoder, Flow, LONGEST_TEXT, Listing, RecordList, Request, TYPE_FILE,
     TYPE_FOLDER, TYPE_MASK, TYPE_SYMLINK, Wanted, permissions, windows_time,
-    zip_volumes::{JoinedDirectory, extra_fields, read_u16, read_u32, read_u64},
+    zip_volumes::{FLAG_UNICODE, JoinedDirectory, extra_fields, read_u16, read_u32, read_u64},
 };
 use crate::{
     Control, Error,
@@ -32,7 +32,6 @@ const RECORD_LENGTH: usize = 46;
 /// The bits of the general purpose flags.
 const FLAG_ENCRYPTED: u16 = 1;
 const FLAG_STRONG_ENCRYPTION: u16 = 1 << 6;
-const FLAG_UNICODE: u16 = 1 << 11;
 /// The systems that store a Unix mode: Unix and macOS.
 const UNIX_SYSTEMS: [u8; 2] = [3, 19];
 /// The systems with "\" as the separator: MS-DOS, NTFS, and VFAT.
@@ -141,6 +140,36 @@ pub(crate) fn open_raw(
 ) -> Result<ZipArchive<ZipReader>, Error> {
     ZipArchive::new(open(volumes.reader(control), None))
         .map_err(|error| to_error(volumes, control, error))
+}
+
+/// Opens an archive in one file as if it contained only the given entries, and as if they had
+/// the given names. A copy then keeps all other bytes of an entry. The crate `zip` changes the
+/// encoding of the comment if it gives a new name to an entry itself.
+pub(crate) fn open_renamed(
+    volumes: &Volumes,
+    entries: &[(usize, String)],
+    control: &Control,
+) -> Result<ZipArchive<ZipReader>, Error> {
+    let to_error = |error| to_error(volumes, control, error);
+    let read_error = |error| volumes.read_error(control, error);
+    let source = open_raw(volumes, control)?;
+    let metadata = source.metadata();
+    let start = source.central_directory_start();
+    let mut reader = open(volumes.reader(control), None);
+    reader.seek(SeekFrom::Start(start)).map_err(read_error)?;
+    let mut old = Vec::new();
+    reader.read_to_end(&mut old).map_err(read_error)?;
+    let mut records = Vec::with_capacity(entries.len());
+    let invalid = || Error::damaged("the list of the content is invalid");
+    for (index, name) in entries {
+        let entry = metadata.entry(*index).map_err(to_error)?;
+        let record = usize::try_from(entry.central_header_start() - start).ok();
+        let record = record.and_then(|offset| old.get(offset..));
+        records.push((record.ok_or_else(invalid)?, name.as_str()));
+    }
+    let directory =
+        JoinedDirectory::renamed(&records, start, source.offset()).ok_or_else(invalid)?;
+    ZipArchive::new(open(volumes.reader(control), Some(&directory))).map_err(to_error)
 }
 
 impl Decoder for ZipDecoder {
