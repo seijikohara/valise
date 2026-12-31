@@ -295,6 +295,13 @@ pub const OTHER: &[(&str, Draw)] = &[
     ("other-changes-narrow-large", |home, appearance| {
         narrow_changes(home, large_text(), appearance)?.picture()
     }),
+    ("other-changes-narrow-extracting", |home, appearance| {
+        let folder = home.join(format!("Templates/{appearance:?}"));
+        std::fs::create_dir_all(&folder)?;
+        let mut scene = narrow_changes(home, large_text(), appearance)?;
+        scene.extract_partly(folder)?;
+        scene.capture()
+    }),
     ("other-left-out", |home, appearance| {
         let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
         scene.add(vec![demo::trip_files(home)?])?;

@@ -34,6 +34,7 @@ use crate::{
 };
 
 const ROW_HEIGHT: f32 = 28.;
+const HEAD_HEIGHT: f32 = 28.;
 /// The distance between the levels of the tree.
 const INDENT: f32 = 16.;
 /// The width of the triangle that opens a folder.
@@ -60,6 +61,11 @@ fn width(column: Column) -> f32 {
         Column::Modified => 96.,
         Column::Kind => 112.,
     }
+}
+
+/// Returns the height of a list with a number of visible rows for [`scaled`].
+pub(super) fn height(rows: f32) -> f32 {
+    HEAD_HEIGHT + rows * ROW_HEIGHT
 }
 
 /// Returns the columns that fit next to the name, in the order of the window.
@@ -145,6 +151,7 @@ impl ArchiveView {
             .child(self.render_head(&columns, cx))
             .child(
                 Self::add_commands(div().id("items"), cx)
+                    .test_support()
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -282,7 +289,7 @@ impl ArchiveView {
         let theme = cx.theme();
         let head = h_flex()
             .flex_none()
-            .h_7()
+            .h(scaled(HEAD_HEIGHT))
             .px(px(PADDING))
             .border_b_1()
             .border_color(theme.border)

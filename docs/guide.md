@@ -304,7 +304,7 @@ The menu **Archive** and the menu of an item, which opens with <kbd>Control</kbd
 | Format | Data of the other items |
 | --- | --- |
 | ZIP | Stays compressed as before |
-| 7z | Stays compressed as before, except for items that 7z compressed together with a removed item. Valise compresses these items again with LZMA2, also if the archive used another method |
+| 7z | Stays compressed as before, except for items that 7z compressed together with a removed item. Valise compresses the remaining items of the group again with LZMA2, also if the archive uses another method |
 | tar | Stays as before, with all attributes such as the owner |
 | tar.gz, tar.xz, and tar.zst | Stays as before, with all attributes such as the owner. Valise compresses the whole archive again |
 
@@ -497,7 +497,7 @@ The text size applies to all windows. The keys <kbd>⌘+</kbd>, <kbd>⌘−</kbd
 Valise moves an archive to the Trash only if it extracted everything.
 If the archive cannot move to the Trash, a message shows the reason.
 The archive stays if you skipped an item, if Valise refused an item, or if the archive is damaged.
-An archive with unsaved [changes](#change-an-archive) also stays, because Valise needs the archive to save them.
+An archive with unsaved [changes](#change-an-archive) also stays, because Valise needs the archive for the save.
 
 ### Compress
 

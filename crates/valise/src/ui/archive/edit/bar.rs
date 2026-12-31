@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -28,9 +28,9 @@ use crate::{
     },
 };
 
-/// The height of a new file in the list.
-const ROW_HEIGHT: f32 = 26.;
-/// The largest number of new files without a scroll bar.
+/// The height of a line in the list of the new files.
+pub(super) const ROW_HEIGHT: f32 = 26.;
+/// The largest number of lines without a scroll bar.
 const VISIBLE_ROWS: usize = 4;
 
 /// Describes the kinds of the changes, such as "1 new item, 2 removed".
@@ -101,7 +101,8 @@ impl ArchiveView {
                     .on_click(dispatch(SaveChanges)),
             );
         let bar = v_flex()
-            .flex_none()
+            // A low window shortens the list of the new files.
+            .min_h_0()
             .w_full()
             .gap_1()
             .px_4()
@@ -109,74 +110,78 @@ impl ArchiveView {
             .border_t_1()
             .border_color(theme.border)
             .bg(theme.sidebar)
-            .child(head)
-            .children(self.render_additions(changes, cx))
-            .children(self.render_left_out(cx));
+            .child(head.flex_none())
+            .children(self.render_additions(changes, cx));
         Some(bar.into_any_element())
     }
 
-    /// Lists the new files with a button for each one.
+    /// Lists the new files with a button for each one. The first line tells how many items
+    /// stay outside.
     fn render_additions(
         &self,
         changes: &Changes,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let count = changes.additions().len();
-        if count == 0 {
+        if changes.additions().is_empty() {
             return None;
         }
-        let rows = cx.processor(|this: &mut Self, range: Range<usize>, _, cx| {
+        let first = usize::from(self.render_left_out(cx).is_some());
+        let count = first + changes.additions().len();
+        let rows = cx.processor(move |this: &mut Self, range: Range<usize>, _, cx| {
+            let left_out = this.render_left_out(cx).filter(|_| range.start < first);
             let additions = this.edit.changes.iter();
             let additions = additions.flat_map(|changes| {
-                let paths = range.clone().filter_map(|index| {
+                let paths = range.clone().filter_map(|line| {
+                    let index = line.checked_sub(first)?;
                     let addition = changes.additions().get(index)?;
                     let folder = addition.folder.map(|id| changes.path(id));
                     Some((index, format::visible(&addition.name), folder))
                 });
                 paths.collect::<Vec<_>>()
             });
-            additions
-                .map(|(index, name, folder)| {
-                    let folder = folder.map_or_else(
-                        || "to the top of the archive".to_owned(),
-                        |folder| format!("to {}", format::visible(&folder)),
-                    );
-                    h_flex()
-                        .id(("addition", index))
-                        .role(Role::ListItem)
-                        .aria_label(format!("{name}, {folder}"))
-                        .h(scaled(ROW_HEIGHT))
-                        .w_full()
-                        .pr_3()
-                        .gap_2()
-                        .text_size(BODY)
-                        .child(quiet_icon(IconName::Plus, cx))
-                        .child(div().min_w_0().truncate().child(name.clone()))
-                        .child(caption(folder, cx).flex_1().min_w_0().truncate())
-                        .child(
-                            icon_button(
-                                ("discard-addition", index),
-                                IconName::X,
-                                format!("Do not add “{name}”"),
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.change(window, cx, |changes| {
-                                        changes.discard_addition(index);
-                                    });
-                                },
-                            )),
+            let additions = additions.map(|(index, name, folder)| {
+                let folder = folder.map_or_else(
+                    || "to the top of the archive".to_owned(),
+                    |folder| format!("to {}", format::visible(&folder)),
+                );
+                h_flex()
+                    .id(("addition", index))
+                    .role(Role::ListItem)
+                    .aria_label(format!("{name}, {folder}"))
+                    .h(scaled(ROW_HEIGHT))
+                    .w_full()
+                    .pr_3()
+                    .gap_2()
+                    .text_size(BODY)
+                    .child(quiet_icon(IconName::Plus, cx))
+                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .child(caption(folder, cx).flex_1().min_w_0().truncate())
+                    .child(
+                        icon_button(
+                            ("discard-addition", index),
+                            IconName::X,
+                            format!("Do not add “{name}”"),
                         )
-                })
-                .collect::<Vec<_>>()
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.change(window, cx, |changes| {
+                                    changes.discard_addition(index);
+                                });
+                            },
+                        )),
+                    )
+            });
+            left_out.into_iter().chain(additions).collect::<Vec<_>>()
         });
         #[expect(clippy::cast_precision_loss, reason = "the number is small")]
         let height = count.min(VISIBLE_ROWS) as f32 * ROW_HEIGHT;
         let list = div()
             .id("additions")
+            .test_support()
             .role(Role::List)
             .aria_label("New items")
             .relative()
+            .min_h_0()
             .w_full()
             .h(scaled(height))
             .child(

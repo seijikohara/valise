@@ -2,7 +2,7 @@
 
 use std::{fs, path::PathBuf};
 
-use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+use gpui_kit::{TestAppContext, px, test::TestWindowExt as _};
 use valise_core::{Archive, CreateFormat, CreateOptions, NameEncoding};
 
 use super::{dropped_question, replacement_text};
@@ -10,7 +10,7 @@ use crate::{
     settings::{Settings, Values},
     testing::{TestWindow, archive_file, archive_file_with, fixture, folder, open, write},
     ui::archive::{
-        ArchiveView,
+        ArchiveView, MIN_WINDOW_SIZE,
         tests::{ITEMS, open_encrypted, open_file, open_items},
     },
     work::QuitQuestion,
@@ -409,6 +409,44 @@ fn changes_after_the_question_are_another_question(cx: &mut TestAppContext) {
     window.click("confirm");
     assert!(!window.has_dialog());
     assert!(quit.can_quit(), "the user already answered");
+}
+
+#[gpui_kit::test]
+fn the_changes_leave_space_for_the_list(cx: &mut TestAppContext) {
+    let folder = folder();
+    let path = archive_file(folder.path(), "trip.zip", ITEMS);
+    let photos = folder.path().join("new photos");
+    write(&photos.join(".DS_Store"), b"x");
+    let mut files: Vec<PathBuf> = ["a", "b", "c", "d", "e"]
+        .map(|name| folder.path().join(name))
+        .into();
+    for file in &files {
+        write(file, b"x");
+    }
+    files.push(photos);
+    for text_size in [16_u8, 22] {
+        let values = Values {
+            text_size,
+            ..Values::default()
+        };
+        let mut window = TestWindow::open(values, cx, |window, cx| {
+            ArchiveView::new(path.clone(), window, cx)
+        });
+        window.cx.simulate_resize(MIN_WINDOW_SIZE);
+        window.add(files.clone());
+        assert!(window.has("show-left-out"));
+        let (list, additions, save) = window.cx.update(|window, _| {
+            let bounds = |id: &'static str| window.find(id).bounds();
+            (bounds("items"), bounds("additions"), bounds("save-changes"))
+        });
+        let row = 28. * f32::from(text_size) / 16.;
+        assert!(
+            f32::from(list.size.height) >= 3. * row,
+            "{text_size}: {list:?}"
+        );
+        assert!(additions.size.height > px(0.) && additions.bottom() <= MIN_WINDOW_SIZE.height);
+        assert!(save.bottom() <= additions.top());
+    }
 }
 
 #[gpui_kit::test]

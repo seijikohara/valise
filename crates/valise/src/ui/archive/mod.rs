@@ -534,6 +534,18 @@ impl ArchiveView {
         }
     }
 
+    /// Returns the height that the list of the items keeps in a low window. The list of the
+    /// changes gets the rest.
+    fn lowest_height(&self) -> f32 {
+        let is_running = self.is_busy() || self.is_dropping();
+        match &self.edit.changes {
+            None => 0.,
+            // The progress of the operation also needs space.
+            Some(_) if is_running => list::height(2.),
+            Some(_) => list::height(3.),
+        }
+    }
+
     fn render_archive(
         &self,
         content: &Arc<Loaded>,
@@ -567,7 +579,7 @@ impl ArchiveView {
             .child(
                 h_flex()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(scaled(self.lowest_height()))
                     .w_full()
                     .items_stretch()
                     .child(self.render_list(content, window, cx))

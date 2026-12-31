@@ -3,19 +3,20 @@
 use std::{path::PathBuf, rc::Rc};
 
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement as _, Styled as _, Window,
+    App, Context, Div, InteractiveElement as _, ParentElement as _, Role, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window,
     component::{Sizable as _, button::Button, h_flex, notification::Notification},
     div,
 };
 use valise_core::{Changes, EditOptions, LeftOutItem, LeftOutReason};
 
-use super::{super::check::sentence, ArchiveView};
+use super::{super::check::sentence, ArchiveView, bar::ROW_HEIGHT};
 use crate::{
     assets::IconName,
     format,
     model::compression::exclusions,
     settings::Settings,
-    theme::BODY,
+    theme::{BODY, scaled},
     ui::{
         dialogs::{Report, report},
         elements::quiet_icon,
@@ -108,17 +109,22 @@ impl ArchiveView {
     }
 
     /// Shows the number of the items that stay outside, and a button for their names.
-    pub(super) fn render_left_out(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    pub(super) fn render_left_out(&self, cx: &App) -> Option<Stateful<Div>> {
         let items = self.edit.left_out.items.clone();
         if items.is_empty() {
             return None;
         }
+        let title = title(items.len());
         let line = h_flex()
+            .id("left-out")
+            .role(Role::ListItem)
+            .aria_label(title.clone())
+            .h(scaled(ROW_HEIGHT))
             .w_full()
             .gap_2()
             .text_size(BODY)
             .child(quiet_icon(IconName::TriangleAlert, cx))
-            .child(div().min_w_0().truncate().child(title(items.len())))
+            .child(div().min_w_0().truncate().child(title))
             .child(
                 Button::new("show-left-out")
                     .outline()
