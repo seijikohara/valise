@@ -15,7 +15,7 @@ use valise_libarchive::{Decompressor, Header, Kind, Reader};
 
 use super::{
     Container, Data, Decoder, Flow, Listing, RecordList, Request, Wanted, error_reason,
-    permissions, read_fully, tar::Member,
+    permissions, rar, read_fully, tar::Member,
 };
 use crate::{
     Control, CreateFormat, Error,
@@ -49,6 +49,9 @@ const RPM_INDEX_LENGTH: u64 = 16;
 /// The signature of an RPM package ends at a multiple of this number.
 const RPM_ALIGNMENT: u64 = 8;
 
+/// The label of all RAR formats.
+pub(super) const RAR: &str = "RAR";
+
 /// The formats that store Unicode names, or that libarchive converts to Unicode.
 const UNICODE_FORMATS: [&str; 6] = ["7-Zip", "xar", "RAR", "ISO9660", "ZIP", "pax"];
 
@@ -64,9 +67,6 @@ const LINK_DATA_FORMATS: [&str; 3] = ["cpio", "tar", "pax"];
 struct LibraryDecoder {
     /// Whether the content is a single file without a name.
     is_single_file: bool,
-    /// Whether the format is RAR. libarchive does not detect all encrypted data in
-    /// this format, and returns random bytes.
-    is_rar: bool,
 }
 
 /// An open archive.
@@ -415,10 +415,7 @@ pub(super) fn list(
         records,
         damage,
         container,
-        decoder: Box::new(LibraryDecoder {
-            is_single_file,
-            is_rar: format == "RAR",
-        }),
+        decoder: Box::new(LibraryDecoder { is_single_file }),
         format: if is_single_file {
             "Compressed file".to_owned()
         } else {
@@ -485,7 +482,7 @@ fn format_label(name: &str) -> String {
     /// Parts of the names, and their labels. The first match counts.
     const LABELS: [(&str, &str); 10] = [
         ("ZIP", "ZIP"),
-        ("RAR", "RAR"),
+        ("RAR", RAR),
         ("CAB", "CAB"),
         ("lha", "LHA"),
         ("ISO9660", "ISO 9660"),
@@ -569,7 +566,7 @@ fn to_record(header: Header, format: &str) -> Record {
 
 impl Decoder for LibraryDecoder {
     fn supports_encryption(&self) -> bool {
-        !self.is_rar
+        true
     }
 
     fn visit(
@@ -652,6 +649,8 @@ pub(crate) fn to_error(
         Error::WrongPassword
     } else if lowercase.contains("passphrase required") {
         Error::PasswordRequired
+    } else if lowercase.contains("rar encryption") {
+        rar::encryption_error()
     } else if lowercase.contains("encrypt") {
         Error::unsupported_encryption()
     } else if contains(&["unsupported", "not supported", "unavailable"]) {

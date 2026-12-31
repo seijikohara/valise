@@ -7,6 +7,7 @@
 //! - libarchive reads all other formats.
 
 pub(crate) mod library;
+mod rar;
 pub(crate) mod seven_zip;
 pub(crate) mod tar;
 pub(crate) mod zip;
@@ -254,7 +255,13 @@ pub(crate) fn list(
     if magic == b"7z\xbc\xaf\x27\x1c" {
         return seven_zip::list(volumes, reader, password, control);
     }
-    library::list(volumes, reader, password, control)
+    rar::check_encryption(volumes, control)?;
+    let listing = library::list(volumes, reader, password, control)?;
+    // libarchive finds the encrypted files of RAR 4.
+    if listing.format == library::RAR && listing.records.iter().any(|record| record.is_encrypted) {
+        return Err(rar::encryption_error());
+    }
+    Ok(listing)
 }
 
 /// Returns the explanation without the advice for the user.
