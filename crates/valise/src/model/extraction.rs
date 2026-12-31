@@ -397,12 +397,12 @@ mod tests {
     use std::{io::Write as _, rc::Rc};
 
     use gpui_kit::{AppContext as _, Empty, Entity, TestAppContext, VisualTestContext};
-    use valise_core::{CreateFormat, CreateOptions};
+    use valise_core::{CreateFormat, CreateOptions, create};
 
     use super::*;
     use crate::{
         settings::Values,
-        testing::{archive_file, archive_file_with, folder, open},
+        testing::{archive_file, archive_file_with, folder, open, write},
     };
 
     fn start(
@@ -557,6 +557,40 @@ mod tests {
         });
         assert_eq!(fs::read(hidden).unwrap(), b"notes");
         assert_eq!(*desktop.trash.borrow(), [file]);
+    }
+
+    #[gpui_kit::test]
+    fn an_archive_with_a_refused_item_stays(cx: &mut TestAppContext) {
+        let folder = folder();
+        let items = folder.path().join("items");
+        write(&items.join("a.txt"), b"text");
+        std::os::unix::fs::symlink("/etc", items.join("outside")).unwrap();
+        let file = folder.path().join("a.tar.gz");
+        let options = CreateOptions {
+            format: CreateFormat::TarGz,
+            ..CreateOptions::default()
+        };
+        create(&[items], &file, &options, &Control::default()).unwrap();
+        let values = Values {
+            moves_to_trash: true,
+            ..Values::default()
+        };
+        let (job, mut cx, desktop) = start(&file, values, cx);
+        // The folder with the files exists.
+        cx.update(|window, cx| {
+            job.update(cx, |job, cx| {
+                job.set_policy(ConflictPolicy::KeepBoth, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        job.read_with(&cx, |job, _| {
+            let Step::Done(extraction) = job.step() else {
+                panic!("{:?}", job.step());
+            };
+            assert_eq!(extraction.refused.len(), 1);
+        });
+        assert!(desktop.trash.borrow().is_empty());
+        assert!(file.exists());
     }
 
     #[gpui_kit::test]

@@ -11,11 +11,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use rustix::fs::XattrFlags;
 use tempfile::NamedTempFile;
 
 use crate::{
     Error,
-    files::{create_unique, exists, rename_new},
+    files::{create_unique, exists, is_unsupported, rename_new},
 };
 
 /// The start of the name of a hidden folder with unfinished files.
@@ -28,6 +29,8 @@ const COMPANION_PREFIX: &str = "._";
 /// The folder in the hidden folder for the items that the new ones replace. The user
 /// sees the name if more than one item moves to the trash.
 const REPLACED_FOLDER: &str = "Replaced items";
+/// The extended attribute that shows where a volume stores the attributes.
+const PROBE: &str = "io.github.seijikohara.valise.probe";
 
 /// A hidden folder for unfinished files. The end of the value removes the folder.
 #[derive(Debug)]
@@ -100,6 +103,29 @@ impl Drop for Staging {
             record.disable_cleanup(true);
         }
     }
+}
+
+/// Returns the item whose extended attributes the file `path` contains on a volume without
+/// extended attributes. The disk treats only the name as special, not the content.
+pub fn companion_owner(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.as_bytes();
+    let owner = name.strip_prefix(COMPANION_PREFIX.as_bytes())?;
+    (!owner.is_empty()).then(|| path.with_file_name(OsStr::from_bytes(owner)))
+}
+
+/// Returns whether the volume of a folder keeps the extended attributes of the file "a" in
+/// the file "._a". The function creates a file in the folder for a moment, because no name of
+/// a file system gives the answer for a network volume.
+pub fn has_companions(folder: &Path) -> Result<bool, Error> {
+    let file = NamedTempFile::new_in(folder).map_err(Error::file(folder))?;
+    match rustix::fs::fsetxattr(&file, PROBE, b"1", XattrFlags::empty()) {
+        Ok(()) => {}
+        Err(error) if is_unsupported(&error.into()) => return Ok(false),
+        Err(error) => return Err(Error::file(file.path())(error.into())),
+    }
+    let mut name = OsString::from(COMPANION_PREFIX);
+    name.push(file.path().file_name().unwrap_or_default());
+    Ok(exists(&file.path().with_file_name(name)))
 }
 
 fn write_record(staging: &Path, records: &Path) -> io::Result<NamedTempFile> {
@@ -292,6 +318,16 @@ mod tests {
                 names.sort_unstable();
                 names
             })
+        }
+    }
+
+    #[test]
+    fn only_a_name_with_a_prefix_belongs_to_another_item() {
+        let owner = |path: &str| companion_owner(Path::new(path));
+        assert_eq!(owner("a/._x.txt"), Some(PathBuf::from("a/x.txt")));
+        assert_eq!(owner("a/._._x"), Some(PathBuf::from("a/._x")));
+        for path in ["a/x", "a/._", "._a/x", "a/.x"] {
+            assert_eq!(owner(path), None, "{path}");
         }
     }
 

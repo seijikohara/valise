@@ -13,6 +13,10 @@
 //! 3. The links are the last step, so no write can follow a link.
 //! 4. The extraction checks each link on the disk, and removes it if it leads
 //!    outside. The disk knows which names it treats as equal.
+//!
+//! A volume without extended attributes, such as exFAT, keeps the attributes of the file "x"
+//! in the file "._x". macOS replaces an ordinary file with the name "._x" without an error.
+//! The extraction therefore creates such a file only if no item "x" exists.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -29,11 +33,11 @@ use crate::{
     Archive, Control, Entry, EntryId, EntryKind, Error, ExistingItem, MacMetadata, Refusal, Trash,
     archive::{BUFFER_SIZE, check_found},
     control::Meter,
-    files::{Moves, create_unique, exists, identity, is_unsupported},
+    files::{Moves, create_unique, exists, identity, is_unsupported, rename_new},
     format::{Data, Flow, Wanted},
     mac_metadata::{self, Start},
     safety::{Found, LONGEST_PATH, resolve_link},
-    staging::Staging,
+    staging::{Staging, companion_owner, has_companions},
     volumes,
 };
 
@@ -56,6 +60,8 @@ const QUARANTINE: &str = "com.apple.quarantine";
 const NEW_FOLDER: &str = "items";
 /// The folder in the hidden folder for the metadata of the Mac.
 const METADATA_FOLDER: &str = "Mac metadata";
+/// The folder in the hidden folder for the postponed files.
+const POSTPONED_FOLDER: &str = "Postponed files";
 /// The longest quarantine attribute that the extraction copies, in bytes.
 const LONGEST_QUARANTINE: usize = 4096;
 
@@ -274,7 +280,7 @@ impl Archive {
         }
 
         let mut staging = Staging::new(destination, options.recovery_folder.as_deref())?;
-        let mut writer = StagingWriter::new(self, options, &staging, &layout)?;
+        let mut writer = StagingWriter::new(self, options, &staging, destination, &layout)?;
         writer.is_whole = *selection == Selection::All;
         writer.add_items(&layout.tops)?;
         for id in &layout.hidden {
@@ -488,10 +494,31 @@ struct StagingWriter<'a> {
     /// store the name.
     suspect_folders: HashMap<EntryId, Option<PathBuf>>,
     /// The suspects that are ordinary files.
+    ordinary: HashSet<EntryId>,
+    /// The new paths of the files in `ordinary`.
     hidden_files: Vec<PathBuf>,
+    /// The hidden folder of the extraction.
+    staging: PathBuf,
+    /// The folder that receives the new items at the end.
+    destination: PathBuf,
+    /// The result of [`has_companions`] after the first call.
+    has_companions: Option<bool>,
+    postponed: Vec<Postponed>,
     metadata: Metadata,
     files: usize,
     bytes: u64,
+}
+
+/// An ordinary file with a name that the volume uses for the attributes of another item. The
+/// extraction gives the file its name after it created all other items.
+struct Postponed {
+    id: EntryId,
+    /// The path of the finished file.
+    source: PathBuf,
+    /// The path for the name in the archive.
+    target: PathBuf,
+    /// The size in bytes.
+    size: u64,
 }
 
 /// A file that can contain metadata of the Mac, or be an ordinary file.
@@ -570,6 +597,7 @@ impl<'a> StagingWriter<'a> {
         archive: &'a Archive,
         options: &'a ExtractOptions,
         staging: &Staging,
+        destination: &Path,
         layout: &Layout,
     ) -> Result<Self, Error> {
         let volume = Volume::of(staging.path())?;
@@ -605,7 +633,12 @@ impl<'a> StagingWriter<'a> {
             renamed: Vec::new(),
             suspects: HashMap::new(),
             suspect_folders: HashMap::new(),
+            ordinary: HashSet::new(),
             hidden_files: Vec::new(),
+            staging: staging.path().to_owned(),
+            destination: destination.to_owned(),
+            has_companions: None,
+            postponed: Vec::new(),
             metadata,
             files: 0,
             bytes: 0,
@@ -853,36 +886,45 @@ impl<'a> StagingWriter<'a> {
             }
             Err(error) => return Err(error),
         };
-        let mut rest = start.bytes();
-        let mut data = |buffer: &mut [u8]| {
-            if rest.is_empty() {
-                return data(buffer);
-            }
-            let count = rest.len().min(buffer.len());
-            buffer[..count].copy_from_slice(&rest[..count]);
-            rest = &rest[count..];
-            Ok(count)
-        };
+        let mut data = start.followed_by(data);
         if start.is_apple_double() && paths.is_empty() {
             return self.write_metadata(suspect.owner, &mut data, buffer, meter);
         }
-        let mut is_new = false;
         if !start.is_apple_double() {
+            let name = Path::new(&self.archive.entry(id).name);
             if let Some(reason) = self.archive.entry(id).refusal {
                 self.refuse(id, reason);
+            } else if self.quarantine.is_some() && self.is_reserved(name)? {
+                self.refuse(id, Refusal::ReservedName);
             } else if let Some(path) = self.suspect_path(id, suspect)? {
                 paths.push((id, path));
-                is_new = true;
+                self.ordinary.insert(id);
             }
         }
-        self.write_file(id, paths, &mut data, buffer, meter)?;
-        if is_new
-            && let Some((last, path)) = self.metadata.paths.last()
-            && *last == id
-        {
+        self.write_file(id, paths, &mut data, buffer, meter)
+    }
+
+    /// Returns whether the volume uses the name of a new file for the attributes of another
+    /// item. A file with such a name cannot have attributes.
+    fn is_reserved(&mut self, path: &Path) -> Result<bool, Error> {
+        if companion_owner(path).is_none() {
+            return Ok(false);
+        }
+        let has_companions = match self.has_companions {
+            Some(known) => known,
+            None => has_companions(&self.staging)?,
+        };
+        self.has_companions = Some(has_companions);
+        Ok(has_companions)
+    }
+
+    /// Notes a finished file.
+    fn add_file(&mut self, id: EntryId, path: PathBuf) {
+        if self.ordinary.contains(&id) {
             self.hidden_files.push(path.clone());
         }
-        Ok(())
+        self.metadata.paths.push((id, path));
+        self.files += 1;
     }
 
     /// Writes metadata into its own file. Ignores an item with another content, and metadata
@@ -981,52 +1023,125 @@ impl<'a> StagingWriter<'a> {
         buffer: &mut [u8],
         meter: &mut Meter,
     ) -> Result<(), Error> {
-        let mut written: Option<PathBuf> = None;
+        let (mut free, mut reserved) = (Vec::new(), Vec::new());
         for (link, path) in paths {
+            if !self.is_reserved(&path)? {
+                free.push((link, path));
+            } else if self.quarantine.is_some() {
+                self.refuse(link, Refusal::ReservedName);
+            } else {
+                reserved.push((link, path));
+            }
+        }
+        // macOS reads the attributes of the other item from a file with metadata, so only an
+        // ordinary file needs a check.
+        let start = if reserved.is_empty() {
+            Start::default()
+        } else {
+            Start::read(data)?
+        };
+        let mut data = start.followed_by(data);
+        if start.is_apple_double() {
+            free.append(&mut reserved);
+        }
+        let mut written = None;
+        for (link, path) in free {
             if let Some(original) = &written {
                 let created = create_unique(&path, false, |path| fs::hard_link(original, path));
                 if !created.as_ref().is_err_and(is_unsupported) {
                     if let Some(((), path)) = self.accept(link, &path, created)? {
-                        self.metadata.paths.push((link, path));
-                        self.files += 1;
+                        self.add_file(link, path);
                     }
                     continue;
                 }
             }
-            let created = create_unique(&path, false, |path| {
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(OWNER_FILE_MODE)
-                    .open(path)
-            });
+            let created = create_unique(&path, false, create_file);
             let Some((file, path)) = self.accept(link, &path, created)? else {
                 continue;
             };
-            if let Some(original) = &written {
-                // The volume supports no hard links, so each name gets its own copy.
-                let mut source = File::open(original).map_err(Error::file(original))?;
-                let mut copy = |buffer: &mut [u8]| {
-                    // The meter counts the data in the archive only once.
-                    meter.advance(0)?;
-                    source.read(buffer).map_err(Error::file(original))
-                };
-                self.write_data(&file, &path, &mut copy, buffer)?;
-            } else {
-                let mut data = |buffer: &mut [u8]| {
-                    let count = data(buffer)?;
-                    meter.advance(count)?;
-                    Ok(count)
-                };
-                self.write_data(&file, &path, &mut data, buffer)?;
-                written = Some(path.clone());
-            }
+            self.write_content(&file, &path, written.as_deref(), &mut data, buffer, meter)?;
             self.set_attributes(&file, id, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
                 .map_err(Error::file(&path))?;
-            self.metadata.paths.push((link, path));
-            self.files += 1;
+            written.get_or_insert_with(|| path.clone());
+            self.add_file(link, path);
+        }
+        for (link, target) in reserved {
+            let folder = self.staging.join(POSTPONED_FOLDER);
+            fs::create_dir_all(&folder).map_err(Error::file(&folder))?;
+            // macOS creates no file with attributes for a file with a reserved name.
+            let source = folder.join(format!("{}{}", mac_metadata::PREFIX, self.postponed.len()));
+            let file = create_file(&source).map_err(Error::file(&source))?;
+            let earlier = self.bytes;
+            self.write_content(&file, &source, written.as_deref(), &mut data, buffer, meter)?;
+            self.set_attributes(&file, id, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
+                .map_err(Error::file(&source))?;
+            written.get_or_insert_with(|| source.clone());
+            self.postponed.push(Postponed {
+                id: link,
+                source,
+                target,
+                size: self.bytes - earlier,
+            });
         }
         Ok(())
+    }
+
+    /// Gives the postponed files their names. Refuses a file if the volume needs the name for
+    /// the attributes of another item.
+    fn place_postponed(&mut self, control: &Control) -> Result<(), Error> {
+        for file in std::mem::take(&mut self.postponed) {
+            control.check()?;
+            let Postponed {
+                id,
+                source,
+                target,
+                size,
+            } = file;
+            let owner = companion_owner(&target).unwrap_or_default();
+            // The items without a wrapper get the items in the destination as neighbors.
+            let is_top = !self.is_wrapped && target.parent() == Some(&self.root);
+            let neighbor = self.destination.join(owner.file_name().unwrap_or_default());
+            if exists(&owner) || (is_top && exists(&neighbor)) {
+                self.bytes -= size;
+                self.refuse(id, Refusal::ReservedName);
+                continue;
+            }
+            let created = create_unique(&target, false, |path| rename_new(&source, path));
+            match self.accept(id, &target, created)? {
+                Some(((), path)) => self.add_file(id, path),
+                None => self.bytes -= size,
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the content of a file. `original` is an earlier file with the same content.
+    fn write_content(
+        &mut self,
+        file: &File,
+        path: &Path,
+        original: Option<&Path>,
+        data: &mut Data<'_>,
+        buffer: &mut [u8],
+        meter: &mut Meter,
+    ) -> Result<(), Error> {
+        if let Some(original) = original {
+            // The volume supports no hard links, so each name gets its own copy.
+            let mut source = File::open(original).map_err(Error::file(original))?;
+            let mut copy = |buffer: &mut [u8]| {
+                // The meter counts the data in the archive only once.
+                meter.advance(0)?;
+                source.read(buffer).map_err(Error::file(original))
+            };
+            self.write_data(file, path, &mut copy, buffer)
+        } else {
+            let mut data = |buffer: &mut [u8]| {
+                let count = data(buffer)?;
+                meter.advance(count)?;
+                Ok(count)
+            };
+            self.write_data(file, path, &mut data, buffer)
+        }
     }
 
     fn write_data(
@@ -1049,7 +1164,8 @@ impl<'a> StagingWriter<'a> {
         }
     }
 
-    /// Creates the links, and removes the ones that lead outside.
+    /// Creates the links, and removes the ones that lead outside. Also gives the postponed files
+    /// their names.
     fn write_links(&mut self, control: &Control) -> Result<(), Error> {
         let mut links = Vec::new();
         for (id, path) in std::mem::take(&mut self.symlinks) {
@@ -1071,6 +1187,8 @@ impl<'a> StagingWriter<'a> {
                 links.push((id, path, target));
             }
         }
+        // A link can have the name that a postponed file belongs to, or lead to such a file.
+        self.place_postponed(control)?;
         // The check needs all links, because one link can lead through another.
         let mut dangerous = Vec::new();
         for (id, path, target) in &links {
@@ -1147,6 +1265,15 @@ impl<'a> StagingWriter<'a> {
         let mode = entry.mode.map_or(default_mode, u32::from);
         file.set_permissions(Permissions::from_mode(mode & MODE_MASK | owner_mode))
     }
+}
+
+/// Creates a file that only the user can read.
+fn create_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(OWNER_FILE_MODE)
+        .open(path)
 }
 
 /// Reads the target of a link from the data of its record. Returns `None` if the target

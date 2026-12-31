@@ -60,9 +60,22 @@ impl Start {
         self.0 == MAGIC
     }
 
-    /// Returns the bytes.
-    pub fn bytes(&self) -> &[u8] {
-        &self.0
+    /// Returns a function that reads the whole file. `data` reads the bytes after the first
+    /// ones.
+    pub fn followed_by<'a>(
+        &'a self,
+        data: &'a mut Data<'_>,
+    ) -> impl FnMut(&mut [u8]) -> Result<usize, Error> + 'a {
+        let mut rest = self.0.as_slice();
+        move |buffer| {
+            if rest.is_empty() {
+                return data(buffer);
+            }
+            let count = rest.len().min(buffer.len());
+            buffer[..count].copy_from_slice(&rest[..count]);
+            rest = &rest[count..];
+            Ok(count)
+        }
     }
 }
 
