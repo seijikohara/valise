@@ -25,10 +25,22 @@ pub struct Work {
     _tasks: [Task<()>; 2],
 }
 
-/// The operations of all windows. All clones share one list, so that AppKit can ask for
-/// it while GPUI updates the app.
+/// The operations and the unsaved changes of all windows. All clones share the lists, so
+/// that AppKit can ask for them while GPUI updates the app.
 #[derive(Clone, Default)]
-struct Running(Rc<RefCell<Vec<Entry>>>);
+struct Running {
+    entries: Rc<RefCell<Vec<Entry>>>,
+    /// The windows with unsaved changes. The owner of the changes keeps the other end.
+    unsaved: Rc<RefCell<Vec<Mark>>>,
+}
+
+/// A mark for changes that the user did not save. The window does not close before the
+/// end of the mark without a question.
+#[derive(Debug)]
+pub struct Unsaved(#[expect(dead_code, reason = "the list looks for its end")] Rc<()>);
+
+/// A window, and a value that ends together with the reason for the entry.
+type Mark = (AnyWindowHandle, LocalWeak<()>);
 
 impl Global for Running {}
 
@@ -42,7 +54,7 @@ struct Entry {
 
 /// The window with the question whether the app can quit. The question owns the other end.
 #[derive(Default)]
-struct Asking(Option<(AnyWindowHandle, LocalWeak<()>)>);
+struct Asking(Option<Mark>);
 
 impl Global for Asking {}
 
@@ -63,10 +75,20 @@ enum Then {
     Quit,
 }
 
+impl Then {
+    /// Returns the window that closes. The end of the app closes all windows.
+    fn window(self) -> Option<WindowId> {
+        match self {
+            Self::CloseWindow(window) => Some(window.window_id()),
+            Self::Quit => None,
+        }
+    }
+}
+
 impl Running {
     /// Returns the operations of a window, or of all windows.
     fn entries(&self, window: Option<WindowId>) -> Vec<Entry> {
-        self.0
+        self.entries
             .borrow()
             .iter()
             .filter(|entry| {
@@ -75,6 +97,22 @@ impl Running {
             })
             .cloned()
             .collect()
+    }
+
+    /// Returns the window with unsaved changes, or all windows with them.
+    fn unsaved(&self, window: Option<WindowId>) -> Vec<AnyWindowHandle> {
+        self.unsaved
+            .borrow()
+            .iter()
+            .filter(|(_, mark)| mark.strong_count() > 0)
+            .map(|(handle, _)| *handle)
+            .filter(|handle| window.is_none_or(|window| handle.window_id() == window))
+            .collect()
+    }
+
+    /// Returns whether the end of a window, or of the app, has no other effect.
+    fn is_idle(&self, window: Option<WindowId>) -> bool {
+        self.entries(window).is_empty() && self.unsaved(window).is_empty()
     }
 }
 
@@ -94,13 +132,13 @@ impl QuitQuestion {
         let _ = self.app.set((cx.to_async(), running));
     }
 
-    /// Returns whether no operation runs. Otherwise a window asks the user, and the app
-    /// quits after the answer.
+    /// Returns whether no operation runs and all changes are saved. Otherwise a window asks
+    /// the user, and the app quits after the answer.
     fn can_quit(&self) -> bool {
         let Some((app, running)) = self.app.get() else {
             return true;
         };
-        if running.entries(None).is_empty() {
+        if running.is_idle(None) {
             return true;
         }
         // GPUI can update the app at this moment, so the question follows later.
@@ -137,7 +175,7 @@ impl Work {
             on_progress,
             on_end,
         );
-        let mut running = cx.default_global::<Running>().0.borrow_mut();
+        let mut running = cx.default_global::<Running>().entries.borrow_mut();
         running.retain(|entry| entry.thread.strong_count() > 0);
         running.push(Entry {
             window: window.window_handle(),
@@ -200,21 +238,32 @@ fn running(window: Option<WindowId>, cx: &mut App) -> Vec<Entry> {
     cx.default_global::<Running>().entries(window)
 }
 
-/// Returns whether a window can close now. If an operation runs, the window asks
-/// the user.
+/// Marks the changes in a window that the user did not save.
+pub fn mark_unsaved(window: &Window, cx: &mut App) -> Unsaved {
+    let mark = Rc::new(());
+    let mut unsaved = cx.default_global::<Running>().unsaved.borrow_mut();
+    unsaved.retain(|(_, mark)| mark.strong_count() > 0);
+    unsaved.push((window.window_handle(), Rc::downgrade(&mark)));
+    Unsaved(mark)
+}
+
+/// Returns whether a window can close now. If an operation runs, or if changes are not
+/// saved, the window asks the user.
 pub fn can_close(window: &mut Window, cx: &mut App) -> bool {
     let handle = window.window_handle();
-    if running(Some(handle.window_id()), cx).is_empty() {
+    let running = cx.default_global::<Running>();
+    if running.is_idle(Some(handle.window_id())) {
         return true;
     }
     confirm(Then::CloseWindow(handle), Rc::default(), window, cx);
     false
 }
 
-/// Closes the app. If an operation runs, its window asks the user.
+/// Closes the app. If an operation runs, or if changes are not saved, a window asks the
+/// user.
 pub fn quit(cx: &mut App) {
-    let entries = running(None, cx);
-    if entries.is_empty() {
+    let running = cx.default_global::<Running>().clone();
+    if running.is_idle(None) {
         cx.quit();
         return;
     }
@@ -231,7 +280,8 @@ pub fn quit(cx: &mut App) {
         return;
     }
     let windows = cx.windows();
-    let mut candidates = entries.iter().map(|entry| entry.window);
+    let entries = running.entries(None).into_iter().map(|entry| entry.window);
+    let mut candidates = entries.chain(running.unsaved(None));
     let Some(window) = candidates.find(|window| windows.contains(window)) else {
         // Nobody can answer, and the closed window canceled its operation.
         stop(Then::Quit, Rc::default(), cx);
@@ -250,31 +300,61 @@ pub fn quit(cx: &mut App) {
 
 /// Asks the user. `token` lives as long as the question and its effect.
 fn confirm(then: Then, token: Rc<()>, window: &mut Window, cx: &mut App) {
-    let question = match then {
-        Then::CloseWindow(_) => Question {
-            title: "Stop the operation?".into(),
-            text: "The operation in this window is not complete. Valise removes the unfinished \
-                   files."
-                .into(),
-            button: "Stop and close".into(),
-        },
-        Then::Quit => Question {
-            title: "Stop the operations and quit?".into(),
-            text: "At least one operation is not complete. Valise removes the unfinished files."
-                .into(),
-            button: "Stop and quit".into(),
-        },
-    };
+    let question = question(then, cx);
     let confirm = move |_: &mut Window, cx: &mut App| stop(then, token.clone(), cx);
     ask(question, window, cx, confirm, |_, _| {});
 }
 
+/// Describes what the user loses.
+fn question(then: Then, cx: &mut App) -> Question {
+    let running = cx.default_global::<Running>();
+    let window = then.window();
+    let has_changes = !running.unsaved(window).is_empty();
+    if running.entries(window).is_empty() {
+        return match then {
+            Then::CloseWindow(_) => Question {
+                title: "Close the window without saving?".into(),
+                text: "The archive has unsaved changes. Valise discards the changes, and the \
+                       archive stays the same."
+                    .into(),
+                button: "Discard and close".into(),
+            },
+            Then::Quit => Question {
+                title: "Quit without saving?".into(),
+                text: "At least one archive has unsaved changes. Valise discards the changes, and \
+                       the archive stays the same."
+                    .into(),
+                button: "Discard and quit".into(),
+            },
+        };
+    }
+    let (title, text, button) = match then {
+        Then::CloseWindow(_) => (
+            "Stop the operation?",
+            "The operation in this window is not complete. Valise removes the unfinished files.",
+            "Stop and close",
+        ),
+        Then::Quit => (
+            "Stop the operations and quit?",
+            "At least one operation is not complete. Valise removes the unfinished files.",
+            "Stop and quit",
+        ),
+    };
+    let text = if has_changes {
+        format!("{text} Valise also discards the unsaved changes of the archive.")
+    } else {
+        text.to_owned()
+    };
+    Question {
+        title: title.into(),
+        text: text.into(),
+        button: button.into(),
+    }
+}
+
 /// Cancels the operations, and waits until they have removed their files.
 fn stop(then: Then, token: Rc<()>, cx: &mut App) {
-    let id = match then {
-        Then::CloseWindow(window) => Some(window.window_id()),
-        Then::Quit => None,
-    };
+    let id = then.window();
     cx.spawn(async move |cx| {
         loop {
             // A list of archives can start the next operation after a canceled one.
@@ -291,7 +371,11 @@ fn stop(then: Then, token: Rc<()>, cx: &mut App) {
             Then::CloseWindow(window) => {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
             }
-            Then::Quit => cx.update(|cx| cx.quit()),
+            Then::Quit => cx.update(|cx| {
+                // GPUI asks again, and the user already answered.
+                cx.default_global::<Running>().unsaved.borrow_mut().clear();
+                cx.quit();
+            }),
         }
         drop(token);
     })
@@ -310,7 +394,7 @@ mod tests {
         let (thread, control) = (Arc::new(()), Control::default());
         window.cx.update(|window, cx| {
             let running = cx.default_global::<Running>();
-            running.0.borrow_mut().push(Entry {
+            running.entries.borrow_mut().push(Entry {
                 window: window.window_handle(),
                 control: control.clone(),
                 thread: Arc::downgrade(&thread),
@@ -365,6 +449,39 @@ mod tests {
         assert!(!window.has_dialog(), "the user already answered");
         drop(thread);
         assert!(question.can_quit());
+    }
+
+    #[gpui_kit::test]
+    fn unsaved_changes_are_a_question(cx: &mut TestAppContext) {
+        let mut window = TestWindow::open(Values::default(), cx, |_, _| Empty);
+        let question = ask_app(&mut window);
+        let mark = window.cx.update(|window, cx| mark_unsaved(window, cx));
+        assert!(!question.can_quit());
+        window.settle();
+        window.click("cancel");
+        assert!(!window.cx.update(can_close));
+        window.settle();
+        window.click("cancel");
+        drop(mark);
+        assert!(window.cx.update(can_close));
+
+        let _mark = window.cx.update(|window, cx| mark_unsaved(window, cx));
+        assert!(!question.can_quit());
+        window.settle();
+        window.click("confirm");
+        // GPUI asks again after the answer.
+        assert!(question.can_quit());
+    }
+
+    #[gpui_kit::test]
+    fn the_question_names_everything_that_ends(cx: &mut TestAppContext) {
+        let mut window = TestWindow::open(Values::default(), cx, |_, _| Empty);
+        let (_thread, _) = start(&mut window);
+        let _mark = window.cx.update(|window, cx| mark_unsaved(window, cx));
+        window.cx.update(|_, cx| {
+            let text = question(Then::Quit, cx).text;
+            assert!(text.contains("operation") && text.contains("changes"));
+        });
     }
 
     #[gpui_kit::test]

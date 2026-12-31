@@ -32,7 +32,7 @@ Add `--all` to draw the other states of the windows too. Use another folder for 
 | Path | Content |
 | --- | --- |
 | `crates/valise_libarchive` | A safe interface to the libarchive of macOS |
-| `crates/valise_core` | Reads, tests, extracts, and creates archives. It contains no `unsafe` code and does not depend on GPUI. |
+| `crates/valise_core` | Reads, tests, extracts, changes, and creates archives. It contains no `unsafe` code and does not depend on GPUI. |
 | `crates/valise_macos` | The calls to macOS: services, drag to the Finder, default apps, settings, Trash, metadata of the Mac, the single running app, and the question before the app quits. It does not depend on GPUI. |
 | `crates/valise` | The app: windows, menus, and settings |
 | `resources/Info.plist` | Declares the types of archives and the services |
@@ -56,8 +56,9 @@ These modules contain the most important decisions:
 | `valise_core/src/volumes.rs` | Finds and joins the parts of a split archive |
 | `valise_core/src/format` | Reads each format |
 | `valise_core/src/create` | Creates each format, splits archives, and checks the names for Windows |
+| `valise_core/src/edit` | Collects the changes of an archive, writes them to a separate file, and checks the file before the replacement |
 | `valise/src/windows.rs` | Decides which window opens for a file |
-| `valise/src/work.rs` | Runs long operations outside of the main thread |
+| `valise/src/work.rs` | Runs long operations outside of the main thread, and asks before a window closes during an operation or with unsaved changes |
 | `valise/src/desktop.rs` | Separates the windows from macOS, so the tests can replace macOS |
 | `valise/src/model` | Holds the state of the windows |
 | `valise/src/ui` | Draws the windows |
@@ -84,7 +85,7 @@ This decision has two effects:
 - **No `unsafe` code in the core:** `valise_core` forbids it. Add a call to macOS to `valise_macos`.
 - **No write outside of the target folder:** Each path from an archive goes through `safety.rs`. Never write through a symbolic link.
 - **No unfinished files:** Write to a hidden folder or a temporary file first. An error or a stop leaves nothing in the target folder.
-- **No replacement without a question:** Ask the user before you replace or delete an item. An extraction or a creation moves the replaced items to the Trash as its last step. If the Trash refuses them, ask again before you delete them.
+- **No replacement without a question:** Ask the user before you replace or delete an item. An extraction, a creation, or a change of an archive moves the replaced items to the Trash as its last step. If the Trash refuses them, ask again before you delete them.
 - **No saved password:** Never write a password to a file, a setting, or the log.
 - **No network:** The app opens no connection itself.
 - **One list of types:** `FILE_TYPES` in `model/file_types.rs`, `ARCHIVES` in `model/kind.rs`, and `Info.plist` must agree.

@@ -283,6 +283,30 @@ pub const OTHER: &[(&str, Draw)] = &[
         std::fs::remove_dir(&folder)?;
         picture
     }),
+    ("other-changes", |home, appearance| {
+        changes(home, Values::default(), appearance)?.picture()
+    }),
+    ("other-changes-large", |home, appearance| {
+        changes(home, large_text(), appearance)?.picture()
+    }),
+    ("other-rename", |home, appearance| {
+        let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
+        scene.press("end f2 / enter")?;
+        scene.picture()
+    }),
+    ("other-add-conflict", |home, appearance| {
+        let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
+        let file = demo::trip_files(home)?.join("Itinerary.md");
+        scene.press("end")?;
+        scene.add(vec![file])?;
+        scene.picture()
+    }),
+    ("other-read-only", |_, appearance| {
+        let path = demo::read_only();
+        let mut scene = archive(&path, Values::default(), appearance)?;
+        scene.press("home cmd-backspace")?;
+        scene.picture()
+    }),
     ("other-extracting", |home, appearance| {
         let folder = home.join(format!("Desktop/{appearance:?}"));
         std::fs::create_dir_all(&folder)?;
@@ -405,6 +429,23 @@ fn compress(
     Scene::open(values, size, appearance, |window, cx| {
         CompressView::new(items, window, cx)
     })
+}
+
+/// Shows an archive with changes of each kind.
+fn changes(
+    home: &Path,
+    values: Values,
+    appearance: WindowAppearance,
+) -> Result<Scene<ArchiveView>> {
+    let mut scene = archive(&demo::trip(home)?, values, appearance)?;
+    let files = vec![
+        demo::notes(home)?,
+        demo::trip_files(home)?.join("Photos/Tea house.jpg"),
+    ];
+    scene.press("end")?;
+    scene.add(files)?;
+    scene.press("cmd-backspace up f2 cmd-a R o u t e s . g p x enter up")?;
+    Ok(scene)
 }
 
 /// Opens the window of an archive.
@@ -539,6 +580,14 @@ impl Scene<ExtractView> {
 }
 
 impl Scene<ArchiveView> {
+    /// Adds files to the archive without the panel of macOS.
+    fn add(&mut self, files: Vec<PathBuf>) -> Result<()> {
+        let view = self.view.clone();
+        self.update(|window, cx| {
+            view.update(cx, |view, cx| view.add_paths(files, window, cx));
+        })
+    }
+
     /// Starts an extraction, and stops after a part of the messages.
     fn extract_partly(&mut self, folder: PathBuf) -> Result<()> {
         const STEPS: usize = 3;

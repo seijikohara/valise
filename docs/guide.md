@@ -10,6 +10,7 @@ For the installation, read the [README](../README.md#install).
 - [Correct garbled names](#correct-garbled-names)
 - [Open an archive with a password](#open-an-archive-with-a-password)
 - [Test an archive](#test-an-archive)
+- [Change an archive](#change-an-archive)
 - [Create an archive](#create-an-archive)
 - [Formats](#formats)
 - [Use Valise from the Finder](#use-valise-from-the-finder)
@@ -44,6 +45,7 @@ The archive itself stays on the disk.
 Valise quits after you close the last window.
 If you close a window during an operation, Valise asks first. **Stop and close** ends the operation and removes the unfinished files.
 Valise also asks if you quit it during an operation, or if you log out. macOS then cancels the logout, so log out again after Valise has quit.
+Unsaved [changes of an archive](#change-an-archive) lead to the same questions.
 
 ## Look at the content
 
@@ -257,6 +259,60 @@ A test reads each file of the archive, and compares it with its checksum if the 
 You cannot repair a damaged file. Get a new copy of the archive.
 In a ZIP archive, you can still select and extract the undamaged files.
 
+## Change an archive
+
+You can add, rename, and remove files and folders in an archive.
+Valise collects the changes at the bottom of the window. The archive stays the same until you click **Save changes**.
+
+| Goal | Action |
+| --- | --- |
+| Add files or folders | Press <kbd>⇧⌘A</kbd>, and select the files |
+| Rename an item | Select the item, and press <kbd>F2</kbd> |
+| Remove items | Select the items, and press <kbd>⌘Delete</kbd> |
+| Take back the changes of some items | Select the items, and press <kbd>⌥⌘Delete</kbd> |
+| Take back the addition of a file | Click the cross next to its name at the bottom of the window |
+| Take back all changes | Click **Discard** |
+| Write the archive with all changes | Click **Save changes**, or press <kbd>⌘S</kbd> |
+
+The menu **Archive** and the menu of an item, which opens with <kbd>Control</kbd> and a click, contain the same commands.
+
+- **Folder for added files:** If you select one folder, the files go into the folder. If you select one file, the files go next to it. Otherwise, the files go to the top of the archive.
+- **Existing names:** If the folder contains the name of an added file, Valise asks. **Keep both** adds a number to the added file, and **Replace** removes the existing item.
+- **Names:** A name cannot contain `/` or `\`. Two items in a folder cannot have names that differ only in the case of the letters.
+- **Files that stay outside:** The options for [excluded files](#compress) in the settings also apply to added folders.
+- **Extraction and preview:** Both use the saved content until you save the changes.
+
+### How Valise saves the changes
+
+1. Valise writes a separate file in a hidden folder next to the archive.
+2. Valise reads the whole file, and compares its list of items with the expected list.
+3. The old archive moves to the Trash, and the file takes its place.
+
+- **Error or stop:** If an error occurs, or if you click **Stop**, the old archive stays, and the window keeps your changes.
+- **Volume without a Trash:** Valise asks before it deletes the old archive permanently.
+- **Free space:** The disk needs space for both archives.
+
+| Format | Data of the other items |
+| --- | --- |
+| ZIP | Stays compressed as before |
+| 7z | Stays compressed as before, except for items that 7z compressed together with a removed item |
+| tar, tar.gz, tar.xz, and tar.zst | Valise compresses the whole archive again |
+
+- **Password:** Added files get the password of the archive. Valise asks for the password before it saves an encrypted archive.
+- **Metadata of the Mac:** Added files keep their Finder tags and other attributes only if the archive already contains metadata of the Mac.
+- **Signed packages:** A change breaks the signature of a signed package, such as an `.apk` file.
+
+### Archives that Valise cannot change
+
+Valise shows a reason instead of a change for the following archives:
+
+- A split archive
+- A damaged archive
+- An archive with a format that Valise only reads, such as RAR
+- A tar archive with bzip2, LZ4, LZMA, lzip, or compress
+
+Extract the files, and [create an archive](#create-an-archive) instead.
+
 ## Create an archive
 
 <picture>
@@ -467,7 +523,7 @@ Valise stores one file, `~/Library/Preferences/io.github.seijikohara.valise.plis
 Valise never stores passwords, and it does not store the content of an archive.
 It sends nothing to anyone. The [README](../README.md#privacy) describes the links that open your browser.
 
-While Valise extracts or compresses files, these temporary items exist:
+While Valise extracts files, compresses files, or saves changes, these temporary items exist:
 
 - A hidden folder in the target folder. Its name starts with `.valise-`.
 - A small file in `~/Library/Application Support/Valise`. It contains the path of the hidden folder.
@@ -489,6 +545,9 @@ If the target folder already contains an item with the same name, the returned i
 | **The disk has too little free space. …** | Delete some files, or click **Extract to…** and select a folder on another disk |
 | **The content is much larger than the archive** | Read [why Valise asks](#if-the-content-is-very-large) |
 | **… items were not extracted** | Read the reasons in the list, and [what they mean](#what-valise-does-not-extract) |
+| **The archive accepts no changes** | Read [which archives Valise cannot change](#archives-that-valise-cannot-change) |
+| **The changes are not saved** | Read the reason in the message, correct the cause, and click **Save changes** again. The archive is unchanged. |
+| **The names keep their encoding** | Save or discard the changes, and select the encoding again |
 | **There is nothing to compress. All files are missing or excluded** | Turn off the options next to **Leave out**, or add other files |
 | **the archive needs too many parts. Select a larger part size** | Select a larger size next to **Parts** |
 | The names of the files are not readable | [Correct the names](#correct-garbled-names) |
@@ -508,6 +567,8 @@ Do not attach an archive with private files.
 | Extract the selected items, or everything | <kbd>⌘E</kbd> |
 | Extract to another folder | <kbd>⇧⌘E</kbd> |
 | Test the archive | <kbd>⌘T</kbd> |
+| Add files to the archive | <kbd>⇧⌘A</kbd> |
+| Save the changes of the archive | <kbd>⌘S</kbd> |
 | Read the archive again | <kbd>⌘R</kbd> |
 | Show the archive in the Finder | <kbd>⌥⌘R</kbd> |
 | Find a file | <kbd>⌘F</kbd> |
@@ -533,3 +594,6 @@ These shortcuts work in the list of an archive:
 | Close a folder, or go to its parent folder | <kbd>←</kbd> |
 | Select all items, or nothing | <kbd>⌘A</kbd>, <kbd>Esc</kbd> |
 | Extract the selected items, or everything | <kbd>Return</kbd> |
+| Rename the selected item | <kbd>F2</kbd> |
+| Remove the selected items from the archive | <kbd>⌘Delete</kbd> |
+| Take back the changes of the selected items | <kbd>⌥⌘Delete</kbd> |

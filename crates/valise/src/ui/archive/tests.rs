@@ -16,27 +16,27 @@ use crate::{
     testing::{TestWindow, archive_file, archive_file_with, fixture, folder},
 };
 
-const ITEMS: &[(&str, &[u8])] = &[
+pub(super) const ITEMS: &[(&str, &[u8])] = &[
     ("trip/photos/a.jpg", &[1; 600]),
     ("trip/photos/b.jpg", &[2; 300]),
     ("trip/plan.txt", b"Monday"),
     ("trip/.DS_Store", b"x"),
 ];
 
-fn open_file(path: PathBuf, cx: &mut TestAppContext) -> TestWindow<ArchiveView> {
+pub(super) fn open_file(path: PathBuf, cx: &mut TestAppContext) -> TestWindow<ArchiveView> {
     TestWindow::open(Values::default(), cx, |window, cx| {
         ArchiveView::new(path, window, cx)
     })
 }
 
-fn open_items(cx: &mut TestAppContext) -> (TempDir, TestWindow<ArchiveView>) {
+pub(super) fn open_items(cx: &mut TestAppContext) -> (TempDir, TestWindow<ArchiveView>) {
     let folder = folder();
     let archive = archive_file(folder.path(), "trip.zip", ITEMS);
     (folder, open_file(archive, cx))
 }
 
 /// Opens an archive with the password "right".
-fn open_encrypted(cx: &mut TestAppContext) -> (TempDir, TestWindow<ArchiveView>) {
+pub(super) fn open_encrypted(cx: &mut TestAppContext) -> (TempDir, TestWindow<ArchiveView>) {
     let folder = folder();
     let options = CreateOptions {
         password: Some("right".to_owned()),
@@ -48,7 +48,7 @@ fn open_encrypted(cx: &mut TestAppContext) -> (TempDir, TestWindow<ArchiveView>)
 
 impl TestWindow<ArchiveView> {
     /// Returns the visible names. A star marks the selected ones.
-    fn rows(&self) -> Vec<String> {
+    pub(super) fn rows(&self) -> Vec<String> {
         self.read(|view, _| {
             let listing = view.listing().unwrap();
             let row = |row: &Row| {

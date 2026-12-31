@@ -188,7 +188,7 @@ fn policy_text(folder: &str, count: usize, has_folder: bool) -> String {
     format!("The folder {folder} {choices} {effect}")
 }
 
-fn names(paths: &[PathBuf]) -> Vec<SharedString> {
+pub(super) fn names(paths: &[PathBuf]) -> Vec<SharedString> {
     let mut names: Vec<SharedString> = paths
         .iter()
         .take(VISIBLE_NAMES)
@@ -200,7 +200,7 @@ fn names(paths: &[PathBuf]) -> Vec<SharedString> {
     names
 }
 
-fn list(names: &[SharedString]) -> Div {
+pub(super) fn list(names: &[SharedString]) -> Div {
     v_flex().gap_0p5().children(
         names
             .iter()

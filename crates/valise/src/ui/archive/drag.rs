@@ -195,6 +195,11 @@ impl ArchiveView {
         cx.notify();
     }
 
+    /// Returns whether the Finder waits for files of the archive.
+    pub(super) fn is_dropping(&self) -> bool {
+        self.drops.current.is_some()
+    }
+
     pub(super) fn render_drops(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (_, progress) = self.drops.current.as_ref()?;
         let view = cx.entity();

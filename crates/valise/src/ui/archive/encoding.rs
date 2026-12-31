@@ -9,9 +9,10 @@ use gpui_kit::{
     Anchor, AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
+        notification::{Notification, NotificationType},
         popover::Popover,
         v_flex,
     },
@@ -39,6 +40,9 @@ const MAX_HEIGHT: f32 = 500.;
 const MARGIN: f32 = 144.;
 /// The number of names in each encoding.
 const SAMPLES: usize = 3;
+
+/// The identity of the messages. A new message replaces the previous one.
+struct EncodingNotice;
 
 /// Returns the technical part of the label, such as "Shift_JIS".
 fn short_name(encoding: NameEncoding) -> &'static str {
@@ -73,6 +77,19 @@ impl ArchiveView {
         if content.listing.archive().encoding() == Some(encoding) {
             return;
         }
+        if self.edit.changes.is_some() {
+            // The changes belong to the items of the current list.
+            let notice = Notification::new()
+                .id::<EncodingNotice>()
+                .with_type(NotificationType::Warning)
+                .title("The names keep their encoding")
+                .message(
+                    "The archive has unsaved changes. Save or discard the changes, and select the \
+                     encoding again.",
+                );
+            window.push_notification(notice, cx);
+            return;
+        }
         self.encoding = Some(encoding);
         let generation = self.next_generation();
         let count = content.listing.archive().entries().len();
@@ -86,16 +103,19 @@ impl ArchiveView {
                 Ok::<_, Error>(Arc::new(Loaded { listing, band }))
             },
             |_, _, _| {},
-            move |this, result, window, cx| match result {
-                _ if this.generation != generation => {}
-                Ok(content) => {
-                    // Another encoding can merge or divide folders in rare cases. The
-                    // identifiers then belong to other items.
-                    let is_same = content.listing.archive().entries().len() == count;
-                    let kept = is_same.then(|| (this.list.open.clone(), this.selected()));
-                    this.show(content, kept, window, cx);
+            move |this, result, window, cx| {
+                this.decoding = None;
+                match result {
+                    _ if this.generation != generation => {}
+                    Ok(content) => {
+                        // Another encoding can merge or divide folders in rare cases. The
+                        // identifiers then belong to other items.
+                        let is_same = content.listing.archive().entries().len() == count;
+                        let kept = is_same.then(|| (this.list.open.clone(), this.selected()));
+                        this.show(content, kept, window, cx);
+                    }
+                    Err(error) => this.show_error(&error, window, cx),
                 }
-                Err(error) => this.show_error(&error, window, cx),
             },
         );
         self.decoding = Some(work);

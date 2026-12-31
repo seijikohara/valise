@@ -22,8 +22,9 @@ use valise_core::{EntryId, EntryKind};
 use super::{ArchiveView, Loaded, drag::DraggedItems};
 use crate::{
     actions::{
-        Collapse, Expand, ExtendNext, ExtendPrevious, Extract, ExtractTo, LIST_CONTEXT,
-        SelectAllRows, SelectFirst, SelectLast, SelectNext, SelectNone, SelectPrevious,
+        AddFiles, Collapse, Expand, ExtendNext, ExtendPrevious, Extract, ExtractTo, LIST_CONTEXT,
+        RemoveItems, RenameItem, RevertItems, SelectAllRows, SelectFirst, SelectLast, SelectNext,
+        SelectNone, SelectPrevious,
     },
     assets::IconName,
     format,
@@ -340,8 +341,11 @@ impl ArchiveView {
         let is_selected = self.list.selection.contains(&id);
         let is_open = self.list.open.contains(&id);
         let is_searching = self.is_searching(cx);
+        let changes = self.edit.changes.as_ref();
+        let is_removed = changes.is_some_and(|changes| changes.is_removed(id));
+        let new_name = changes.and_then(|changes| changes.new_name(id));
         let theme = cx.theme();
-        let text = if listing.is_metadata(id) || entry.refusal.is_some() {
+        let text = if listing.is_metadata(id) || entry.refusal.is_some() || is_removed {
             theme.muted_foreground
         } else {
             theme.foreground
@@ -382,8 +386,16 @@ impl ArchiveView {
                 .min_w_0()
                 .truncate()
         });
-        let visible_name = format::visible(&entry.name);
-        let label = format!("{visible_name}, {}", listing.kind(id));
+        let visible_name = format::visible(new_name.unwrap_or(&entry.name));
+        let change = if is_removed {
+            Some("removed".to_owned())
+        } else {
+            new_name.map(|_| format!("was {}", format::visible(&entry.name)))
+        };
+        let mut label = format!("{visible_name}, {}", listing.kind(id));
+        if let Some(change) = &change {
+            label = format!("{label}, {change}");
+        }
         let name = cell(Column::Name)
             .items_center()
             .pl(px(indent))
@@ -398,8 +410,10 @@ impl ArchiveView {
                 div()
                     .min_w_0()
                     .truncate()
+                    .when(is_removed, |this| this.line_through())
                     .child(SharedString::from(visible_name)),
             )
+            .children(change.map(|change| caption(change, cx).min_w_0().truncate()))
             .when(entry.is_encrypted, |this| {
                 this.child(
                     Icon::new(IconName::Lock)
@@ -409,6 +423,7 @@ impl ArchiveView {
             })
             .children(entry.refusal.map(|reason| refusal_mark(id, reason, cx)))
             .children(folder);
+        let is_changed = is_removed || new_name.is_some();
         let (dragging, leaving) = (cx.entity(), cx.entity());
         h_flex()
             .id(("item", id.index()))
@@ -456,9 +471,25 @@ impl ArchiveView {
                 leaving.update(cx, |this, cx| this.drag_out(window, cx));
                 None
             })
-            .context_menu(|menu, _, _| {
-                menu.item(PopupMenuItem::new("Extract").action(Box::new(Extract)))
+            .context_menu(move |menu, _, _| {
+                let menu = menu
+                    .item(PopupMenuItem::new("Extract").action(Box::new(Extract)))
                     .item(PopupMenuItem::new("Extract to…").action(Box::new(ExtractTo)))
+                    .separator()
+                    .item(PopupMenuItem::new("Add files…").action(Box::new(AddFiles)));
+                if is_changed {
+                    let revert = PopupMenuItem::new("Take back the change");
+                    menu.item(revert.action(Box::new(RevertItems)))
+                } else {
+                    menu
+                }
+                .when(!is_removed, |menu| {
+                    menu.item(PopupMenuItem::new("Rename…").action(Box::new(RenameItem)))
+                        .item(
+                            PopupMenuItem::new("Remove from the archive")
+                                .action(Box::new(RemoveItems)),
+                        )
+                })
             })
             .into_any_element()
     }

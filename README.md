@@ -29,6 +29,7 @@ A valise is a small travel bag, and the band in the window shows how much space 
 - **Pack for the recipient:** Valise leaves out the metadata of the Mac, or keeps Finder tags and other attributes if you want. It also warns you about names that do not work on Windows.
 - **Extract safely:** Valise refuses paths and links that lead out of the folder. It asks before it extracts content that is much larger than the archive.
 - **Many formats:** Read ZIP, 7z, RAR, tar, LZH, CAB, ISO, and more. Create ZIP, 7z, tar.gz, tar.xz, and tar.zst.
+- **Change an archive:** Add, rename, and remove files in ZIP, 7z, and tar archives. Valise writes all changes at once, and moves the old archive to the Trash.
 - **Passwords and parts:** Create encrypted ZIP and 7z archives, and split an archive into parts.
 
 The user guide lists [all formats](docs/guide.md#formats).
@@ -110,6 +111,7 @@ If the command reports an error, delete the archive and download it again.
 | Extract everything | Press <kbd>⌘E</kbd> while nothing is selected |
 | Extract to another folder | Press <kbd>⇧⌘E</kbd>, and select the folder |
 | Correct garbled names | Click **Names**, and select the line with the correct names |
+| Change the content of an archive | Press <kbd>⇧⌘A</kbd> to add files, or use the menu of an item. Then press <kbd>⌘S</kbd>. |
 | Create an archive | Drop files on the first window, or press <kbd>⌘N</kbd> |
 | Open archives with Valise by default | Press <kbd>⌘,</kbd>, and select **File types** |
 | Find a command or a recent archive | Press <kbd>⌘K</kbd> |
@@ -149,13 +151,13 @@ The values come from a release build on December 31, 2026. These conditions appl
 ## Limits
 
 - **RAR:** Valise cannot create RAR archives, and it cannot open RAR archives with a password.
-- **No changes inside an archive:** You cannot add, rename, or remove files in an existing archive. Extract the files, and create a new archive.
+- **Changes inside an archive:** Valise changes ZIP, 7z, tar, tar.gz, tar.xz, and tar.zst. For other formats, split archives, and damaged archives, extract the files, and create a new archive.
 - **ZIP with a password:** Valise uses AES-256. The Finder and the Windows Explorer cannot open such an archive.
 - **Hidden names:** Only a 7z archive can hide the names of its files. A ZIP archive with a password shows them, and the targets of its links.
 - **Previews:** Valise shows pictures (PNG, JPEG, GIF, WebP, and SVG) and text. It reads up to 8 MiB of a file, and shows up to 1 MiB of text. A GIF shows only its first picture.
 - **Split archives:** Valise joins only the [naming schemes in the user guide](docs/guide.md#split-archives). It does not join, for example, a set of CAB files.
 - **Metadata of the Mac:** Valise neither keeps nor restores the metadata of symbolic links. It ignores the access control lists of a downloaded archive, because they can give access to other users.
-- **Volumes without a Trash:** Some volumes, such as network volumes, have no Trash. Valise asks before it deletes a replaced item on such a volume, and then starts the extraction or the compression again.
+- **Volumes without a Trash:** Some volumes, such as network volumes, have no Trash. Valise asks before it deletes a replaced item on such a volume, and then starts the operation again.
 - **Functions without a test by hand:** Only automated tests cover the drag to the Finder, the services, and the change of the default apps.
 - **Languages:** The app is available only in English.
 

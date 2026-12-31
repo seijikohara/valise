@@ -156,6 +156,11 @@ pub fn locked() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../valise_core/tests/fixtures/encrypted-names.7z")
 }
 
+/// Returns an archive that Valise cannot change.
+pub fn read_only() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../valise_core/tests/fixtures/rar4.rar")
+}
+
 /// Creates an archive with wrong data in two files.
 pub fn damaged(home: &Path) -> Result<PathBuf> {
     let archive = home.join("Downloads/Photos.zip");

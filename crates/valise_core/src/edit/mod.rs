@@ -470,7 +470,7 @@ impl Changes {
     }
 
     /// Returns the path of an item after the changes.
-    fn path(&self, id: EntryId) -> String {
+    pub fn path(&self, id: EntryId) -> String {
         let ids = std::iter::successors(Some(id), |id| self.archive.entry(*id).parent);
         let mut parts: Vec<&str> = ids.map(|id| self.name(id)).collect();
         parts.reverse();

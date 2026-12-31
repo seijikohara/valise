@@ -42,6 +42,18 @@ actions!(
         ExtractTo,
         /// Reads all items, and reports the damaged ones.
         TestArchive,
+        /// Selects files to add to the archive.
+        AddFiles,
+        /// Asks for a new name of the selected item.
+        RenameItem,
+        /// Removes the selected items from the archive.
+        RemoveItems,
+        /// Takes back the unsaved changes of the selected items.
+        RevertItems,
+        /// Writes the archive with all changes.
+        SaveChanges,
+        /// Forgets all unsaved changes.
+        DiscardChanges,
         /// Shows the archive in the Finder.
         ShowInFinder,
         /// Reads the archive again.
@@ -123,6 +135,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-e", Extract, window),
         KeyBinding::new("shift-cmd-e", ExtractTo, window),
         KeyBinding::new("cmd-t", TestArchive, window),
+        KeyBinding::new("shift-cmd-a", AddFiles, window),
+        KeyBinding::new("cmd-s", SaveChanges, window),
         KeyBinding::new("alt-cmd-r", ShowInFinder, window),
         KeyBinding::new("cmd-r", Reload, window),
         KeyBinding::new("cmd-w", CloseWindow, window),
@@ -148,6 +162,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-a", SelectAllRows, list),
         KeyBinding::new("escape", SelectNone, list),
         KeyBinding::new("enter", Extract, list),
+        KeyBinding::new("f2", RenameItem, list),
+        KeyBinding::new("cmd-backspace", RemoveItems, list),
+        KeyBinding::new("alt-cmd-backspace", RevertItems, list),
     ]);
     cx.set_menus(menus());
 }
@@ -223,6 +240,14 @@ fn menus() -> Vec<Menu> {
             vec![
                 MenuItem::action("Extract", Extract),
                 MenuItem::action("Extract to…", ExtractTo),
+                MenuItem::separator(),
+                MenuItem::action("Add Files…", AddFiles),
+                MenuItem::action("Rename…", RenameItem),
+                MenuItem::action("Remove from Archive", RemoveItems),
+                MenuItem::action("Take Back Changes of Selection", RevertItems),
+                MenuItem::separator(),
+                MenuItem::action("Save Changes", SaveChanges),
+                MenuItem::action("Discard Changes…", DiscardChanges),
                 MenuItem::separator(),
                 MenuItem::action("Test Archive", TestArchive),
             ],

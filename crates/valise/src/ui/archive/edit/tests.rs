@@ -1,0 +1,276 @@
+//! Tests of the changes with the whole window of an archive.
+
+use std::{fs, path::PathBuf};
+
+use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+use valise_core::{Archive, CreateFormat, CreateOptions, NameEncoding};
+
+use crate::{
+    testing::{TestWindow, archive_file_with, fixture, folder, open, write},
+    ui::archive::{
+        ArchiveView,
+        tests::{ITEMS, open_encrypted, open_file, open_items},
+    },
+};
+
+/// Returns the paths of the files in an archive.
+fn paths(archive: &Archive) -> Vec<String> {
+    let mut paths: Vec<String> = archive
+        .ids()
+        .filter(|id| archive.entry(*id).children.is_empty())
+        .map(|id| archive.entry_path(id))
+        .collect();
+    paths.sort();
+    paths
+}
+
+impl TestWindow<ArchiveView> {
+    /// Adds files to the folder of the selection, as the panel of macOS does.
+    fn add(&mut self, files: Vec<PathBuf>) {
+        let view = self.view.clone();
+        self.cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.add_paths(files, window, cx));
+        });
+        self.settle();
+    }
+
+    fn change_count(&self) -> usize {
+        self.read(|view, _| view.edit.count())
+    }
+
+    fn additions(&self) -> Vec<String> {
+        self.read(|view, _| {
+            let changes = view.edit.changes.iter();
+            let additions = changes.flat_map(|changes| changes.additions());
+            additions.map(|addition| addition.name.clone()).collect()
+        })
+    }
+
+    fn label(&mut self, position: usize) -> String {
+        let row = self.read(|view, _| ("item", view.list.order[position].index()));
+        let label = self
+            .cx
+            .update(|window, _| window.find(row).label().map(ToString::to_string));
+        label.unwrap()
+    }
+}
+
+#[gpui_kit::test]
+fn the_changes_wait_for_the_command_save(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    let path = folder.path().join("trip.zip");
+    let map = folder.path().join("map.pdf");
+    write(&map, b"map");
+    let old = fs::read(&path).unwrap();
+    // The new file goes to the folder of the selected file.
+    window.press("end");
+    window.add(vec![map]);
+    window.press("f2");
+    window.input("schedule.txt");
+    window.press("enter");
+    assert!(!window.has_dialog());
+    assert!(window.label(2).contains("schedule.txt"));
+    window.press("up right down cmd-backspace");
+    assert!(window.label(2).contains("removed"));
+    assert_eq!(window.change_count(), 3);
+    assert_eq!(fs::read(&path).unwrap(), old, "nothing is saved yet");
+
+    window.press("cmd-s");
+    assert_eq!(
+        paths(&open(&path)),
+        [
+            "trip/.DS_Store",
+            "trip/map.pdf",
+            "trip/photos/b.jpg",
+            "trip/schedule.txt"
+        ]
+    );
+    // The window shows the new content, and the folder stays open.
+    assert_eq!(
+        window.rows(),
+        ["trip", "map.pdf", "photos", "b.jpg", "schedule.txt"]
+    );
+    assert_eq!(window.change_count(), 0);
+    assert!(!window.has("save-changes"));
+    assert_eq!(window.notices(), 1);
+    let replaced = window.desktop.replaced.lock().unwrap().clone();
+    assert_eq!(replaced, [PathBuf::from("trip.zip")]);
+}
+
+#[gpui_kit::test]
+fn the_user_takes_changes_back(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    window.press("end cmd-backspace up cmd-backspace");
+    assert_eq!(window.change_count(), 2);
+    window.press("alt-cmd-backspace");
+    assert_eq!(window.change_count(), 1);
+    assert!(!window.label(1).contains("removed"));
+    let map = folder.path().join("map.pdf");
+    write(&map, b"map");
+    window.add(vec![map]);
+    window.click(("discard-addition", 0_usize));
+    assert_eq!(window.change_count(), 1);
+    // The question protects the changes, and the old name is no change.
+    window.click("discard-changes");
+    window.click("cancel");
+    assert_eq!(window.change_count(), 1);
+    window.click("discard-changes");
+    window.click("confirm");
+    assert_eq!(window.change_count(), 0);
+    window.press("end f2 enter");
+    assert_eq!(window.change_count(), 0);
+}
+
+#[gpui_kit::test]
+fn a_used_name_is_a_question(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    let plan = folder.path().join("plan.txt");
+    write(&plan, b"Tuesday");
+    window.press("end");
+    window.add(vec![plan.clone()]);
+    window.press("escape");
+    assert_eq!(window.change_count(), 0);
+    window.add(vec![plan.clone()]);
+    window.click("keep-both");
+    assert_eq!(window.additions(), ["plan 2.txt"]);
+    window.add(vec![plan]);
+    window.click("replace");
+    assert_eq!(window.additions(), ["plan 2.txt", "plan.txt"]);
+    assert!(window.label(2).contains("removed"));
+    window.press("cmd-s");
+    let archive = open(&folder.path().join("trip.zip"));
+    let names = paths(&archive);
+    assert!(names.contains(&"trip/plan 2.txt".to_owned()), "{names:?}");
+    assert_eq!(names.len(), ITEMS.len() + 1);
+}
+
+#[gpui_kit::test]
+fn a_wrong_name_has_an_explanation(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.press("end f2");
+    for name in ["PHOTOS", "a/b", ".."] {
+        window.press("cmd-a");
+        window.input(name);
+        window.press("enter");
+        assert!(window.has_dialog(), "{name}");
+    }
+    window.press("escape");
+    assert!(!window.has_dialog());
+    assert_eq!(window.change_count(), 0);
+}
+
+#[gpui_kit::test]
+fn the_panel_selects_new_files(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    let map = folder.path().join("map.pdf");
+    write(&map, b"map");
+    window.press("shift-cmd-a");
+    window
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![map.clone()]));
+    window.settle();
+    assert_eq!(window.additions(), ["map.pdf"]);
+    window.press("cmd-s");
+    assert!(paths(&open(&folder.path().join("trip.zip"))).contains(&"map.pdf".to_owned()));
+}
+
+#[gpui_kit::test]
+fn an_encrypted_archive_needs_its_password(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_encrypted(cx);
+    window.press("end cmd-backspace cmd-s");
+    assert!(window.has_dialog());
+    window.input("right");
+    window.press("enter");
+    assert_eq!(window.change_count(), 0);
+    let archive = open(&folder.path().join("trip.zip"));
+    assert!(archive.is_encrypted());
+    assert_eq!(paths(&archive).len(), ITEMS.len() - 1);
+}
+
+#[gpui_kit::test]
+fn a_read_only_archive_has_an_explanation(cx: &mut TestAppContext) {
+    for path in [fixture("rar4.rar"), fixture("volumes.part1.rar")] {
+        let mut window = open_file(path, cx);
+        window.press("home cmd-backspace");
+        assert_eq!(window.change_count(), 0);
+        assert_eq!(window.notices(), 1);
+        window.press("shift-cmd-a");
+        assert!(!window.cx.did_prompt_for_paths());
+    }
+}
+
+#[gpui_kit::test]
+fn a_failure_keeps_the_changes_and_the_archive(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    let path = folder.path().join("trip.zip");
+    let old = fs::read(&path).unwrap();
+    window.add(vec![folder.path().join("missing.txt")]);
+    window.press("cmd-s");
+    assert_eq!(window.notices(), 1);
+    assert_eq!(window.change_count(), 1);
+    assert_eq!(fs::read(&path).unwrap(), old);
+    assert!(window.has("save-changes"));
+}
+
+#[gpui_kit::test]
+fn a_volume_without_a_trash_is_a_question(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    let path = folder.path().join("trip.zip");
+    let old = fs::read(&path).unwrap();
+    *window.desktop.replace_error.lock().unwrap() = Some("No Trash.".to_owned());
+    window.press("end cmd-backspace cmd-s");
+    window.click("cancel");
+    assert_eq!(fs::read(&path).unwrap(), old);
+    assert_eq!(window.change_count(), 1);
+    window.press("cmd-s");
+    window.click("confirm");
+    assert_eq!(window.change_count(), 0);
+    assert_eq!(paths(&open(&path)).len(), ITEMS.len() - 1);
+}
+
+#[gpui_kit::test]
+fn nothing_loses_the_changes_without_a_question(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.press("end cmd-backspace");
+    for keys in ["cmd-w", "cmd-r"] {
+        window.press(keys);
+        assert!(window.has_dialog(), "{keys}");
+        window.click("cancel");
+        assert_eq!(window.change_count(), 1, "{keys}");
+    }
+    let view = window.view.clone();
+    window.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_encoding(NameEncoding::Cp437, window, cx);
+        });
+    });
+    window.settle();
+    assert_eq!(window.change_count(), 1);
+    window.press("cmd-r");
+    window.click("confirm");
+    assert_eq!(window.change_count(), 0);
+    assert_eq!(window.rows().len(), 3);
+    window.press("end cmd-backspace cmd-w");
+    // The window does not exist after the answer.
+    window.cx.update(|window, cx| window.click("confirm", cx));
+    window.cx.run_until_parked();
+    assert!(window.cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn all_formats_of_the_window_accept_changes(cx: &mut TestAppContext) {
+    for (name, format) in [
+        ("trip.7z", CreateFormat::SevenZip),
+        ("trip.tar.gz", CreateFormat::TarGz),
+    ] {
+        let folder = folder();
+        let options = CreateOptions {
+            format,
+            ..CreateOptions::default()
+        };
+        let path = archive_file_with(folder.path(), name, ITEMS, options);
+        let mut window = open_file(path.clone(), cx);
+        window.press("end cmd-backspace cmd-s");
+        assert_eq!(paths(&open(&path)).len(), ITEMS.len() - 1, "{name}");
+    }
+}

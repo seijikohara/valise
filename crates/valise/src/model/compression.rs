@@ -272,8 +272,8 @@ fn file_name(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// Returns the names that stay outside of a new archive.
-fn exclusions(mac_files: bool, developer_files: bool) -> Vec<String> {
+/// Returns the names that stay outside of an archive.
+pub fn exclusions(mac_files: bool, developer_files: bool) -> Vec<String> {
     let mac = MAC_EXCLUSIONS.iter().filter(|_| mac_files);
     let developer = DEVELOPER_EXCLUSIONS.iter().chain(&GENERATED_FOLDERS);
     let developer = developer.filter(|_| developer_files);

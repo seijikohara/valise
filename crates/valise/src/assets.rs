@@ -63,11 +63,16 @@ icons![
     Package,
     PackageOpen,
     PanelRight,
+    Pencil,
+    Plus,
     RefreshCw,
+    Save,
     Search,
     Settings,
     ShieldCheck,
+    Trash,
     TriangleAlert,
+    Undo,
     X,
 ];
 

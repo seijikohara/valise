@@ -7,9 +7,10 @@ use gpui_kit::{App, Window, component::WindowExt as _};
 use super::palette::{self, Entry, Run};
 use crate::{
     actions::{
-        About, CloseWindow, CompressFiles, Extract, ExtractTo, Find, LargerText, OpenArchive,
-        OpenWebsite, Reload, ResetTextSize, SelectEncoding, ShowInFinder, ShowSettings,
-        SmallerText, TestArchive, ToggleDetails, ToggleMacMetadata,
+        About, AddFiles, CloseWindow, CompressFiles, DiscardChanges, Extract, ExtractTo, Find,
+        LargerText, OpenArchive, OpenWebsite, Reload, RemoveItems, RenameItem, ResetTextSize,
+        RevertItems, SaveChanges, SelectEncoding, ShowInFinder, ShowSettings, SmallerText,
+        TestArchive, ToggleDetails, ToggleMacMetadata,
     },
     assets::IconName,
     format,
@@ -58,6 +59,17 @@ fn commands() -> Vec<Entry> {
     vec![
         Entry::action(ARCHIVE, IconName::PackageOpen, "Extract", Extract),
         Entry::action(ARCHIVE, IconName::FolderOpen, "Extract to…", ExtractTo),
+        Entry::action(ARCHIVE, IconName::Plus, "Add Files…", AddFiles),
+        Entry::action(ARCHIVE, IconName::Pencil, "Rename…", RenameItem),
+        Entry::action(ARCHIVE, IconName::Trash, "Remove from Archive", RemoveItems),
+        Entry::action(
+            ARCHIVE,
+            IconName::Undo,
+            "Take Back Changes of Selection",
+            RevertItems,
+        ),
+        Entry::action(ARCHIVE, IconName::Save, "Save Changes", SaveChanges),
+        Entry::action(ARCHIVE, IconName::X, "Discard Changes…", DiscardChanges),
         Entry::action(ARCHIVE, IconName::ShieldCheck, "Test Archive", TestArchive),
         Entry::action(ARCHIVE, IconName::Folder, "Show in Finder", ShowInFinder),
         Entry::action(ARCHIVE, IconName::RefreshCw, "Reload", Reload),
