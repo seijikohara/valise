@@ -527,6 +527,7 @@ Valise moves an archive to the Trash only after the extraction of the whole arch
 - Valise refused an item.
 - The archive is damaged.
 - The archive has unsaved [changes](#change-an-archive), because Valise needs the archive for the save.
+- The archive changed during the extraction. A message shows the reason.
 - The archive cannot move to the Trash. A message shows the reason.
 
 ### Compress

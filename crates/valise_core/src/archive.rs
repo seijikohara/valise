@@ -136,6 +136,16 @@ impl Archive {
         self.shared.volumes.paths().map(Path::to_owned).collect()
     }
 
+    /// Checks that no other program changed a file of the archive after [`Self::open`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Changed`] for a changed file, or another error for a file that the
+    /// function cannot examine.
+    pub fn check_unchanged(&self) -> Result<(), Error> {
+        self.volumes().check_unchanged()
+    }
+
     /// Returns the size of all files of the archive in bytes.
     pub fn file_size(&self) -> u64 {
         self.shared.volumes.length()

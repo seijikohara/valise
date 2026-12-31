@@ -154,6 +154,9 @@ impl Desktop for Mac {
     }
 }
 
+/// A function that runs while an operation replaces an item.
+type OnReplace = Box<dyn Fn() + Send>;
+
 /// A desktop that only remembers the calls.
 #[derive(Default)]
 pub struct Pretend {
@@ -165,6 +168,8 @@ pub struct Pretend {
     pub replaced: Arc<Mutex<Vec<PathBuf>>>,
     /// Why the volume of the replaced items has no trash.
     pub replace_error: Arc<Mutex<Option<String>>>,
+    /// What another program does while an operation replaces an item.
+    pub on_replace: Arc<Mutex<Option<OnReplace>>>,
     pub recovery_folder: Option<PathBuf>,
     /// The apps for each extension. The first one is the default app.
     pub apps: RefCell<BTreeMap<String, Vec<PathBuf>>>,
@@ -188,6 +193,7 @@ impl Desktop for Pretend {
     fn trash(&self) -> Trash {
         let replaced = Arc::clone(&self.replaced);
         let replace_error = Arc::clone(&self.replace_error);
+        let on_replace = Arc::clone(&self.on_replace);
         Trash::new(move |item| {
             let failed = |error: &dyn Display| TrashError::Failed(error.to_string());
             let reason = replace_error.lock().map_err(|error| failed(&error))?;
@@ -197,6 +203,9 @@ impl Desktop for Pretend {
             let name = item.file_name().unwrap_or_default();
             let mut replaced = replaced.lock().map_err(|error| failed(&error))?;
             replaced.push(name.into());
+            if let Some(on_replace) = &*on_replace.lock().map_err(|error| failed(&error))? {
+                on_replace();
+            }
             Ok(())
         })
     }

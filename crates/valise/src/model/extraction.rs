@@ -17,6 +17,10 @@ use crate::{
     work::{Work, has_unsaved},
 };
 
+/// The reason if the archive is not the archive of the extraction any more.
+const CHANGED: &str =
+    "The archive changed during the extraction, so Valise did not move the archive to the Trash.";
+
 /// An extraction. Each change of its [`Step`] is an event.
 pub struct ExtractJob {
     archive: Archive,
@@ -273,17 +277,28 @@ impl ExtractJob {
             self.trash_problem =
                 Some("The archive has unsaved changes and did not move to the Trash.".into());
         } else if moves_to_trash && is_complete {
-            for file in files {
-                if let Err(error) = desktop.move_to_trash(&file) {
-                    log::warn!("{} stays: {error}", file.display());
-                    let error = format::visible(&error);
-                    self.trash_problem.get_or_insert_with(|| {
-                        format!(
-                            "The archive did not move to the Trash. Remove it in the Finder. \
-                             {error}"
-                        )
-                        .into()
-                    });
+            // The new content of a changed archive can be the only copy.
+            match self.archive.check_unchanged() {
+                Ok(()) => {
+                    for file in files {
+                        if let Err(error) = desktop.move_to_trash(&file) {
+                            log::warn!("{} stays: {error}", file.display());
+                            let error = format::visible(&error);
+                            self.trash_problem.get_or_insert_with(|| {
+                                format!(
+                                    "The archive did not move to the Trash. Remove it in the \
+                                     Finder. {error}"
+                                )
+                                .into()
+                            });
+                        }
+                    }
+                }
+                Err(Error::Changed(_)) => self.trash_problem = Some(CHANGED.into()),
+                Err(error) => {
+                    let error = format::visible(&error.to_string());
+                    let text = format!("The archive did not move to the Trash. {error}.");
+                    self.trash_problem = Some(text.into());
                 }
             }
         }
@@ -379,7 +394,7 @@ pub fn check_password(archive: &Archive, password: &str, control: &Control) -> R
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
+    use std::{io::Write as _, rc::Rc};
 
     use gpui_kit::{AppContext as _, Empty, Entity, TestAppContext, VisualTestContext};
     use valise_core::{CreateFormat, CreateOptions};
@@ -542,6 +557,66 @@ mod tests {
         });
         assert_eq!(fs::read(hidden).unwrap(), b"notes");
         assert_eq!(*desktop.trash.borrow(), [file]);
+    }
+
+    #[gpui_kit::test]
+    fn an_archive_that_changed_during_the_extraction_stays(cx: &mut TestAppContext) {
+        type Change = fn(&Path);
+        let changes: [(Option<Change>, &str); 4] = [
+            (None, ""),
+            // The new content of the archive is the only copy.
+            (
+                Some(|file| {
+                    fs::remove_file(file).unwrap();
+                    fs::write(file, "another archive").unwrap();
+                }),
+                CHANGED,
+            ),
+            (
+                Some(|file| {
+                    let file = fs::File::options().append(true).open(file).unwrap();
+                    (&file).write_all(b"more").unwrap();
+                }),
+                CHANGED,
+            ),
+            (
+                Some(|file| fs::remove_file(file).unwrap()),
+                "The archive did not move to the Trash.",
+            ),
+        ];
+        for (change, expected) in changes {
+            let folder = folder();
+            let file = archive_file(folder.path(), "a.zip", &[("b.txt", b"new")]);
+            fs::write(folder.path().join("b.txt"), "old").unwrap();
+            let values = Values {
+                moves_to_trash: true,
+                ..Values::default()
+            };
+            let (job, mut cx, desktop) = start(&file, values, cx);
+            if let Some(change) = change {
+                let file = file.clone();
+                *desktop.on_replace.lock().unwrap() = Some(Box::new(move || change(&file)));
+            }
+            cx.update(|window, cx| {
+                job.update(cx, |job, cx| {
+                    job.set_policy(ConflictPolicy::Replace, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            assert_eq!(fs::read(folder.path().join("b.txt")).unwrap(), b"new");
+            job.read_with(&cx, |job, _| {
+                assert!(matches!(job.step(), Step::Done(_)), "{:?}", job.step());
+                let problem = job.trash_problem().map_or("", |problem| problem);
+                assert!(problem.starts_with(expected), "{problem}");
+                assert_eq!(problem.is_empty(), change.is_none(), "{problem}");
+            });
+            let expected = if change.is_none() {
+                vec![file]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(*desktop.trash.borrow(), expected);
+        }
     }
 
     #[gpui_kit::test]
