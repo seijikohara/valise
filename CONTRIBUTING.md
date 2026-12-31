@@ -3,7 +3,7 @@
 The document is for Rust developers who want to change Valise.
 
 - **Language:** Valise is a native macOS app, written in Rust.
-- **User interface:** [GPUI](https://gpui.rs) draws the windows on the GPU.
+- **User interface:** [GPUI](https://gpui.rs) draws the windows on the GPU. The buttons, fields, dialogs, and other parts are components of [GPUI Kit](https://gpui-kit.com).
 - **Data:** The app keeps the settings, the paths of the recent archives, and the size of the window in the user defaults of macOS.
 
 ## Build from source
@@ -94,7 +94,10 @@ A change of an archive also writes to a hidden folder, and ends with the same la
 | `valise/src/work.rs` | Runs long operations outside the main thread, and asks before a window closes during an operation or with unsaved changes |
 | `valise/src/desktop.rs` | Separates the windows from macOS, so the tests can replace macOS |
 | `valise/src/model` | Holds the state of the windows |
-| `valise/src/ui` | Draws the windows |
+| `valise/src/ui` | Draws the windows with the components of GPUI Kit |
+| `valise/src/ui/elements.rs` | Contains the elements that several windows share |
+| `valise/src/ui/chrome.rs` | Contains the frame of all windows: the common commands, the title bar, and the return of the focus after a button disappears |
+| `valise/src/ui/repeats.rs` | Ignores the repetitions of a held key after the key moved the focus into a field |
 
 ### Libraries for the formats
 
@@ -133,14 +136,22 @@ The automated tests replace the Finder and the other apps. Test the following fu
 
 - The drag of files from the list to the Finder
 - The services **Extract with Valise** and **Compress with Valise**
-- The switches in the section **File types** of the settings
+- The switches on the page **File types** of the settings
 - A double-click on an archive in the Finder
 - The command **Quit** of the Dock and a logout during an extraction
 
+## Components and dependencies
+
+- **Components:** Build the window with the components of [GPUI Kit](https://gpui-kit.com). Create an own element only if GPUI Kit has no component with the function, and describe the reason in a comment.
+- **Versions:** Keep each crate at its latest version. The command `cargo update --dry-run --verbose` lists the crates with a newer version.
+- **Older versions:** If another crate needs an older version, write the reason above the entry in `Cargo.toml`.
+- **Unused crates:** Remove each crate and each feature that the code does not use.
+
 ## Sign the app with your own certificate
 
-By default, `script/bundle` creates an ad hoc signature.
-macOS cannot recognize two builds with an ad hoc signature as the same app, so each build can need the permissions again.
+By default, `script/bundle` creates an ad hoc signature, so macOS cannot recognize two builds as the same app.
+Each build can need the permissions again.
+
 A certificate from your own keychain gives your builds the same identity on your own Mac:
 
 1. Open **Keychain Access**, and select **Keychain Access** > **Certificate Assistant** > **Create a Certificate**.

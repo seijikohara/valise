@@ -13,6 +13,7 @@ mod palette;
 mod password;
 mod progress;
 pub mod recovery;
+mod repeats;
 mod selection;
 pub mod settings;
 pub mod start;

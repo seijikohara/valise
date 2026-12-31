@@ -16,10 +16,12 @@ use std::{collections::HashSet, path::PathBuf, sync::Arc};
 use gpui_kit::{
     AnyElement, App, AppContext as _, AsyncWindowContext, Context, Div, Entity, ExternalPaths,
     FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
-    Pixels, Render, ScrollStrategy, SharedString, Size, Stateful, Styled as _, Subscription,
-    UniformListScrollHandle, Window,
+    Pixels, Render, ScrollHandle, ScrollStrategy, SharedString, Size, Stateful, Styled as _,
+    Subscription, UniformListScrollHandle, Window,
     component::{
-        ActiveTheme as _, StyledExt as _, h_flex,
+        alert::AlertVariant,
+        empty::EmptyContent,
+        h_flex,
         input::{InputEvent, InputState},
         v_flex,
     },
@@ -32,7 +34,7 @@ use valise_core::{Archive, Control, EntryId, Error, NameEncoding, OpenOptions};
 use self::{check::Check, details::Details};
 use super::{
     chrome,
-    elements::{Placeholder, banner, reading},
+    elements::{alert, empty, reading},
     extraction,
     password::{PasswordForm, Submit},
     progress::progress_bar,
@@ -41,19 +43,23 @@ use super::{
 use crate::{
     actions::{
         AddFiles, DiscardChanges, Extract, ExtractTo, Find, Reload, RemoveItems, RenameItem,
-        RevertItems, SaveChanges, ShowInFinder, TestArchive, ToggleMacMetadata,
+        RevertItems, SaveChanges, SelectNext, SelectPrevious, ShowInFinder, TestArchive,
+        ToggleMacMetadata,
     },
     assets::IconName,
     desktop, format,
     model::{Band, ExtractJob, Listing, Row, Sort, Step, extraction::destination},
     settings::Settings,
-    theme::{BODY, TITLE, scaled},
+    theme::{BODY, scaled},
     windows,
     work::Work,
 };
 
 pub const WINDOW_SIZE: Size<Pixels> = size(px(880.), px(580.));
 pub const MIN_WINDOW_SIZE: Size<Pixels> = size(px(640.), px(420.));
+
+/// The width of the form for the password of an archive with encrypted names.
+const PASSWORD_WIDTH: f32 = 360.;
 
 /// The content of the window of an archive.
 pub struct ArchiveView {
@@ -72,6 +78,7 @@ pub struct ArchiveView {
     /// The number of the latest list. The result of an earlier one can arrive late.
     generation: usize,
     shows_encodings: bool,
+    encoding_scroll: ScrollHandle,
     /// Whether the user selects a folder for the items.
     selects_folder: bool,
     job: Option<Entity<ExtractJob>>,
@@ -123,6 +130,9 @@ struct List {
 struct Kept {
     open: HashSet<String>,
     selected: HashSet<String>,
+    /// Whether the list had the focus. The focus of a button must not move to the list,
+    /// where the next Return would start an extraction.
+    has_focus: bool,
 }
 
 impl ArchiveView {
@@ -132,6 +142,8 @@ impl ArchiveView {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let subscriptions = vec![
             windows::follow_appearance(window, cx),
+            // In the list, the next Return would start an extraction.
+            chrome::keep_focus(window, cx, |this| &this.focus),
             cx.observe_global_in::<Settings>(window, |this, window, cx| {
                 this.update_rows(cx);
                 this.find_left_out(window, cx);
@@ -169,6 +181,7 @@ impl ArchiveView {
             decoding: None,
             generation: 0,
             shows_encodings: false,
+            encoding_scroll: ScrollHandle::new(),
             selects_folder: false,
             job: None,
             check: None,
@@ -222,8 +235,11 @@ impl ArchiveView {
                     .iter()
                     .map(path)
                     .collect(),
+                has_focus: self.list.focus.is_focused(window),
             }
         });
+        // The list of the encodings would open again after the reading.
+        self.shows_encodings = false;
         let work = self.start_reading(self.password.clone(), kept, window, cx);
         self.state = State::Reading {
             fraction: None,
@@ -252,6 +268,7 @@ impl ArchiveView {
         };
         let encoding = self.encoding;
         let generation = self.next_generation();
+        let takes_focus = kept.as_ref().is_none_or(|kept| kept.has_focus);
         let perform = move |control: &Control| {
             let mut archive = Archive::open(&path, &options, control)?;
             if let Some(encoding) = encoding.filter(|_| archive.encoding().is_some()) {
@@ -289,17 +306,20 @@ impl ArchiveView {
                 _ if this.generation != generation => {}
                 Ok((content, ids)) => {
                     this.password = password;
-                    this.show(content, ids, window, cx);
+                    this.show(content, ids, takes_focus, window, cx);
                 }
                 Err(error) => this.show_error(&error, window, cx),
             },
         )
     }
 
+    /// Shows a new list. `takes_focus` lets the list have the focus that no other element
+    /// needs.
     fn show(
         &mut self,
         content: Arc<Loaded>,
         ids: Option<(HashSet<EntryId>, Vec<EntryId>)>,
+        takes_focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -313,7 +333,8 @@ impl ArchiveView {
         self.list.selection.select_all(&selected);
         self.update_rows(cx);
         // The user can already type a search.
-        if self.focus.is_focused(window) || !self.focus.contains_focused(window, cx) {
+        let is_free = self.focus.is_focused(window) || !self.focus.contains_focused(window, cx);
+        if takes_focus && is_free {
             self.list.focus.focus(window, cx);
         }
     }
@@ -440,7 +461,8 @@ impl ArchiveView {
 
     /// Extracts the selection, or everything. `asks` lets the user select a folder.
     fn extract(&mut self, asks: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy() {
+        // The disk must not get other names than the ones that the user selected.
+        if self.is_busy() || self.decoding.is_some() {
             return;
         }
         // The identifiers of the items belong to this list. The window can show another
@@ -523,12 +545,10 @@ impl ArchiveView {
                 );
                 reading(text, cx).into_any_element()
             }
-            State::Locked { form, .. } => render_locked(form, cx),
+            State::Locked { form, .. } => render_locked(form),
             State::Failed(error) => {
-                Placeholder::new(IconName::CircleAlert, "Valise cannot open this file")
-                    .explanation(error.clone())
-                    .render(cx)
-                    .into_any_element()
+                let title = "Valise cannot open this file";
+                empty(IconName::CircleAlert, title, Some(error.clone())).into_any_element()
             }
             State::Open(content) => self.render_archive(content, window, cx),
         }
@@ -553,15 +573,15 @@ impl ArchiveView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let damage = content.listing.archive().damage().map(|reason| {
-            banner(
-                IconName::TriangleAlert,
-                cx.theme().red,
-                format!(
-                    "The archive is damaged: {}. The list contains only the readable items.",
-                    format::visible(reason)
-                ),
-                cx,
-            )
+            let text = format!(
+                "The archive is damaged: {}. The list contains only the readable items.",
+                format::visible(reason)
+            );
+            alert("damage", IconName::TriangleAlert, AlertVariant::Error, text)
+                .border_x_0()
+                .border_t_0()
+                .px_4()
+                .text_size(BODY)
         });
         // A question in front of the window waits in all other steps.
         let is_running = |job: &&Entity<ExtractJob>| matches!(job.read(cx).step(), Step::Running);
@@ -593,20 +613,16 @@ impl ArchiveView {
     }
 }
 
-fn render_locked(form: &Entity<PasswordForm>, cx: &App) -> AnyElement {
-    v_flex()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap_4()
-        .child(super::elements::quiet_icon(IconName::Lock, cx).size_8())
-        .child(
-            div()
-                .text_size(TITLE)
-                .font_semibold()
-                .child("The names in this archive are encrypted"),
+fn render_locked(form: &Entity<PasswordForm>) -> AnyElement {
+    let title = "The names in this archive are encrypted";
+    empty(IconName::Lock, title, None)
+        .content(
+            EmptyContent::new()
+                .max_w(scaled(PASSWORD_WIDTH))
+                .text_size(BODY)
+                .text_left()
+                .child(form.clone()),
         )
-        .child(div().w(scaled(360.)).text_size(BODY).child(form.clone()))
         .into_any_element()
 }
 
@@ -663,6 +679,12 @@ impl Render for ArchiveView {
         let frame = if self.listing().is_some() {
             self.add_change_commands(frame, cx)
                 .on_action(cx.listener(Self::focus_search))
+                .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                    this.step_from_window(1, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                    this.step_from_window(-1, window, cx);
+                }))
                 .on_action(cx.listener(|this, _: &Extract, window, cx| {
                     this.extract(false, window, cx);
                 }))

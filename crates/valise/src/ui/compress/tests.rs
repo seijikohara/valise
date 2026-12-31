@@ -4,7 +4,7 @@ use std::fs;
 
 use gpui_kit::TestAppContext;
 use tempfile::TempDir;
-use valise_core::CreateFormat;
+use valise_core::{CreateFormat, Level};
 
 use super::*;
 use crate::{
@@ -53,6 +53,9 @@ fn return_creates_the_archive(cx: &mut TestAppContext) {
     assert_eq!(files(&path), ["trip/.git/HEAD", "trip/plan.txt"]);
     window.click("show-in-finder");
     assert_eq!(*window.desktop.revealed.borrow(), [path]);
+    // The field with the focus is gone, but the keys of the window still work.
+    window.press("cmd-,");
+    assert!(window.has_dialog());
 }
 
 #[gpui_kit::test]
@@ -70,6 +73,76 @@ fn the_choices_change_the_archive(cx: &mut TestAppContext) {
     let path = folder.path().join("trip.7z");
     assert_eq!(files(&path), ["trip/plan.txt"]);
     assert!(open(&path).is_encrypted());
+}
+
+#[gpui_kit::test]
+fn the_arrows_select_a_choice(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    // The first focus is in the name, and the next one on the button for the folder.
+    window.press("tab tab right right right left");
+    assert_eq!(window.read(|view, _| view.form.format), CreateFormat::TarGz);
+    window.press("tab right");
+    assert_eq!(window.read(|view, _| view.form.level), Level::Best);
+}
+
+#[gpui_kit::test]
+fn the_user_selects_the_size_of_the_parts(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    let size = |window: &TestWindow<CompressView>| {
+        window.read(|view, _| (view.form.problem(), view.form.options().part_size))
+    };
+    window.click("split");
+    window.press("down enter");
+    assert_eq!(size(&window), (None, Some(25_000_000)));
+    window.click("split");
+    window.press("end enter");
+    assert!(window.read(|view, _| view.form.problem().is_some()));
+    // The field for the size has the focus.
+    window.input("7");
+    assert_eq!(size(&window), (None, Some(7_000_000)));
+    window.click("split");
+    window.press("home enter");
+    assert_eq!(size(&window), (None, None));
+}
+
+#[gpui_kit::test]
+fn a_held_return_only_selects_the_size(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    window.click("split");
+    window.press("end enter");
+    window.input("7");
+    window.release("7");
+    window.click("split");
+    window.press("home enter");
+    window.click("split");
+    window.press("end");
+    window.hold("enter");
+    window.read(|view, _| assert!(view.is_editing()));
+    window.release("enter");
+    window.press("enter");
+    assert!(folder.path().join("trip.zip").exists());
+}
+
+#[gpui_kit::test]
+fn the_first_return_after_voiceover_selected_the_size_creates_the_archive(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    window.click("split");
+    window.press("end enter");
+    window.input("7");
+    window.release("7");
+    window.click("split");
+    window.press("home enter");
+    // VoiceOver selects a row without a key.
+    let split = window.read(|view, _| view.inputs.split.clone());
+    window.cx.update(|_, cx| {
+        split.update(cx, |_, cx| {
+            cx.emit(SelectEvent::Confirm(Some(Split::Other.label())));
+        });
+    });
+    window.settle();
+    assert_eq!(window.read(|view, _| view.form.split), Split::Other);
+    window.press_down("enter");
+    assert!(folder.path().join("trip.zip").exists());
 }
 
 #[gpui_kit::test]
@@ -208,4 +281,20 @@ fn the_window_has_the_height_of_its_content(cx: &mut TestAppContext) {
     window.click("create");
     window.settle();
     assert!(height(&mut window) < before);
+}
+
+#[gpui_kit::test]
+fn a_held_return_in_the_commands_creates_no_archive(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    window.press("cmd-k");
+    window.input("larger text");
+    window.press_down("enter");
+    // The name has the focus again.
+    assert!(!window.has_dialog());
+    assert_eq!(window.focused_role().as_deref(), Some("TextInput"));
+    window.repeat("enter");
+    window.release("enter");
+    assert!(window.read(|view, _| view.is_editing()));
+    window.press("enter");
+    assert!(folder.path().join("trip.zip").exists());
 }

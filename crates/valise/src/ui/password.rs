@@ -4,22 +4,18 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window,
+    SharedString, Subscription, Window,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+        Disableable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::DialogEntrance,
-        h_flex,
         input::{Input, InputEvent, InputState},
-        v_flex,
     },
-    div,
-    prelude::FluentBuilder as _,
 };
 use valise_core::{Control, Error};
 
-use super::{dialogs::dialog_width, elements::caption};
-use crate::{assets::IconName, theme::CAPTION, work::Work};
+use super::{dialogs::dialog_width, elements::field_with_button};
+use crate::work::Work;
 
 const WIDTH: f32 = 440.;
 
@@ -103,42 +99,19 @@ impl PasswordForm {
 impl Render for PasswordForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_empty = self.input.read(cx).value().is_empty();
-        v_flex()
-            .w_full()
-            .gap_1p5()
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.input).aria_label("Password").mask_toggle()),
-                    )
-                    .child(
-                        Button::new("submit-password")
-                            .primary()
-                            .label(self.button.clone())
-                            .loading(self.is_checking)
-                            .disabled(is_empty)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                    ),
-            )
-            .map(|this| match &self.error {
-                Some(error) => this.child(
-                    h_flex()
-                        .gap_1()
-                        .text_size(CAPTION)
-                        .text_color(cx.theme().red)
-                        .child(Icon::new(IconName::CircleAlert).xsmall())
-                        .child(error.clone()),
-                ),
-                None => this.child(caption(
-                    "Valise forgets the password when you close the window",
-                    cx,
-                )),
-            })
+        let input = Input::new(&self.input).aria_label("Password").mask_toggle();
+        let submit = Button::new("submit-password")
+            .primary()
+            .label(self.button.clone())
+            .loading(self.is_checking)
+            .disabled(is_empty)
+            .on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
+        field_with_button(
+            input,
+            submit,
+            "Valise forgets the password when you close the window",
+            self.error.clone(),
+        )
     }
 }
 

@@ -3,8 +3,8 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
-    Styled as _, UniformListScrollHandle, Window,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -174,6 +174,8 @@ pub struct Report {
 }
 
 /// Shows a report until the user closes it.
+///
+/// The user cannot select a row, so the component `List` does not fit.
 pub fn report(report: Report, window: &mut Window, cx: &mut App) {
     let Report {
         title,
@@ -196,10 +198,13 @@ pub fn report(report: Report, window: &mut Window, cx: &mut App) {
         let list = uniform_list("report", rows.len(), {
             let rows = rows.clone();
             move |range, _, _| {
-                rows[range]
-                    .iter()
-                    .map(|(path, reason)| {
+                range
+                    .map(|index| {
+                        let (path, reason) = &rows[index];
                         v_flex()
+                            .id(("report-row", index))
+                            .role(Role::ListItem)
+                            .aria_label(format!("{path}. {reason}"))
                             .h(scaled(ROW_HEIGHT))
                             .w_full()
                             .pr_3()
@@ -224,6 +229,9 @@ pub fn report(report: Report, window: &mut Window, cx: &mut App) {
             .child(
                 v_flex().gap_3().child(paragraph(text.clone())).child(
                     div()
+                        .id("report-rows")
+                        .role(Role::List)
+                        .aria_label(title.clone())
                         .relative()
                         .h(scaled(height))
                         .child(list.size_full().track_scroll(&scroll))

@@ -11,6 +11,11 @@ use crate::{
     ui::start::{self, StartView},
 };
 
+/// The positions of the pages.
+const COMPRESSION: usize = 1;
+const FILE_TYPE_PAGE: usize = 2;
+const APPEARANCE: usize = 3;
+
 fn open_settings(cx: &mut TestAppContext) -> TestWindow<StartView> {
     let mut window = TestWindow::open(Values::default(), cx, StartView::new);
     window.press("cmd-,");
@@ -26,13 +31,13 @@ fn every_change_applies_at_once(cx: &mut TestAppContext) {
     let mut window = open_settings(cx);
     window.click(("on-open", 1_usize));
     window.click(("destination", 1_usize));
-    window.click("move-to-trash");
-    window.click("reveal-items");
-    window.click(1_usize);
+    window.click_within("Move the archive to the Trash", "check");
+    window.click_within("Show the new items in the Finder", "check");
+    window.select_page(COMPRESSION);
     window.click(("default-format", 1_usize));
     window.click(("default-level", 0_usize));
-    window.click("default-omit-mac-files");
-    window.click("default-omit-developer-files");
+    window.click_within("Leave out the files of macOS", "check");
+    window.click_within("Leave out developer folders", "check");
     let expected = Values {
         on_open: OnOpen::Extract,
         destination: Destination::Ask,
@@ -45,8 +50,50 @@ fn every_change_applies_at_once(cx: &mut TestAppContext) {
         ..Values::default()
     };
     assert_eq!(values(&window), expected);
-    window.click("done");
+    window.press("escape");
     assert!(!window.has_dialog());
+}
+
+#[gpui_kit::test]
+fn the_keys_reach_the_controls_of_the_settings(cx: &mut TestAppContext) {
+    let mut window = open_settings(cx);
+    // The field for the search has the first focus. The pages and the controls follow.
+    let mut roles = vec![window.focused_role()];
+    for _ in 0..4 {
+        window.press("tab");
+        roles.push(window.focused_role());
+    }
+    let expected = ["TextInput", "Tree", "RadioButton", "RadioButton", "Switch"];
+    assert_eq!(roles, expected.map(|role| Some(role.to_owned())));
+    window.press("space");
+    assert!(values(&window).moves_to_trash);
+}
+
+#[gpui_kit::test]
+fn the_search_finds_a_setting(cx: &mut TestAppContext) {
+    let mut window = open_settings(cx);
+    window.input("rar");
+    assert!(window.has(("open-with-valise", 2_usize)));
+    assert!(!window.has(("on-open", 0_usize)));
+    // The key Return keeps the settings open. The first Escape removes the text.
+    window.press("enter");
+    assert!(window.has(("open-with-valise", 2_usize)));
+    window.press("escape");
+    assert_eq!(window.accessible_names("TreeItem").len(), APPEARANCE + 1);
+    window.press("escape");
+    assert!(!window.has_dialog());
+}
+
+#[gpui_kit::test]
+fn a_held_shortcut_writes_no_text(cx: &mut TestAppContext) {
+    let mut window = TestWindow::open(Values::default(), cx, StartView::new);
+    window.press("cmd-,");
+    // The user releases the Command key first, so the comma repeats.
+    window.repeat(",");
+    assert!(window.has(("on-open", 0_usize)));
+    window.release(",");
+    window.press("t e x t");
+    assert!(window.has("larger-text"));
 }
 
 #[gpui_kit::test]
@@ -71,6 +118,7 @@ fn the_text_size_has_keys_and_buttons(cx: &mut TestAppContext) {
     assert!(size(&window) < original);
 
     window.press("cmd-,");
+    window.select_page(APPEARANCE);
     window.click("larger-text");
     assert_eq!(size(&window), original);
     window.click("larger-text");
@@ -123,9 +171,8 @@ fn a_switch_changes_the_default_app(cx: &mut TestAppContext) {
         .iter()
         .flat_map(|file_type| file_type.extensions)
         .for_each(|extension| set(extension));
-    window.click("done");
-    window.press("cmd-,");
-    window.click(2_usize);
+    window.press("escape cmd-,");
+    window.select_page(FILE_TYPE_PAGE);
     let default = |window: &TestWindow<StartView>, extension: &str| {
         window.desktop.apps.borrow()[extension][0].clone()
     };
@@ -142,14 +189,33 @@ fn a_switch_changes_the_default_app(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_failure_is_visible_on_every_page(cx: &mut TestAppContext) {
+    let mut window = open_settings(cx);
+    *window.desktop.default_app_error.borrow_mut() = Some("The user said no.".to_owned());
+    window.select_page(FILE_TYPE_PAGE);
+    window.click(("open-with-valise", 0_usize));
+    let alert = "The app for .zip is the same. The user said no.".to_owned();
+    assert!(window.accessible_names("Label").contains(&alert));
+    window.select_page(COMPRESSION);
+    assert!(window.accessible_names("Label").contains(&alert));
+    // The next change removes the message.
+    *window.desktop.default_app_error.borrow_mut() = None;
+    window.select_page(FILE_TYPE_PAGE);
+    window.click(("open-with-valise", 0_usize));
+    assert!(!window.accessible_names("Label").contains(&alert));
+}
+
+#[gpui_kit::test]
 fn the_list_of_commands_runs_a_command(cx: &mut TestAppContext) {
     let mut window = TestWindow::open(Values::default(), cx, StartView::new);
     window.press("cmd-k");
+    // The user releases the Command key first, so the letter repeats.
+    window.repeat("k");
+    window.release("k");
     window.input("sett");
     window.press("enter");
     assert!(window.has(("on-open", 1_usize)));
-    window.click("done");
-    window.press("cmd-k");
+    window.press("escape cmd-k");
     // This command needs an archive.
     window.input("test archive");
     window.press("enter");

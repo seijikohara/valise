@@ -6,17 +6,18 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    Anchor, AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    Anchor, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, ScrollHandle, StatefulInteractiveElement, Styled as _, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+        ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         notification::{Notification, NotificationType},
         popover::Popover,
+        radio::{Radio, RadioGroup},
         v_flex,
     },
-    div,
+    div, point,
     prelude::FluentBuilder as _,
     px,
 };
@@ -29,7 +30,10 @@ use crate::{
     format,
     model::{Band, Listing},
     theme::{BODY, scaled},
-    ui::{dialogs::dialog_width, elements::caption},
+    ui::{
+        dialogs::dialog_width,
+        elements::{FOCUS_RING, caption},
+    },
     work::Work,
 };
 
@@ -62,6 +66,12 @@ impl ArchiveView {
         cx.notify();
     }
 
+    /// Returns the encoding of the names, or the one that the names are about to get.
+    fn current_encoding(&self) -> Option<NameEncoding> {
+        let selected = self.encoding.filter(|_| self.decoding.is_some());
+        selected.or_else(|| self.listing()?.archive().encoding())
+    }
+
     /// Decodes the names again. The open folders and the selection stay.
     pub(super) fn set_encoding(
         &mut self,
@@ -69,15 +79,15 @@ impl ArchiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.shows_encodings = false;
         cx.notify();
         let Some(content) = self.content().cloned() else {
             return;
         };
-        if content.listing.archive().encoding() == Some(encoding) {
+        if self.current_encoding() == Some(encoding) {
             return;
         }
         if self.edit.changes.is_some() {
+            self.shows_encodings = false;
             // The changes belong to the items of the current list.
             let notice = Notification::new()
                 .id::<EncodingNotice>()
@@ -112,7 +122,7 @@ impl ArchiveView {
                         // identifiers then belong to other items.
                         let is_same = content.listing.archive().entries().len() == count;
                         let kept = is_same.then(|| (this.list.open.clone(), this.selected()));
-                        this.show(content, kept, window, cx);
+                        this.show(content, kept, true, window, cx);
                     }
                     Err(error) => this.show_error(&error, window, cx),
                 }
@@ -128,7 +138,8 @@ impl ArchiveView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let archive = self.listing()?.archive().clone();
-        let current = archive.encoding()?;
+        archive.encoding()?;
+        let current = self.current_encoding()?;
         let name = short_name(current);
         let label = format!("Names: {name}");
         let trigger = Button::new("encoding").ghost().small().map(|this| {
@@ -146,6 +157,7 @@ impl ArchiveView {
         let width = dialog_width(WIDTH, window);
         let height = f32::from(window.viewport_size().height) - MARGIN;
         let view = cx.entity();
+        let scroll = self.encoding_scroll.clone();
         let menu = Popover::new("encodings")
             .anchor(Anchor::TopRight)
             .trigger(trigger)
@@ -156,6 +168,26 @@ impl ArchiveView {
             }))
             .content(move |_, window, cx| {
                 let rows = NameEncoding::ALL.into_iter().enumerate();
+                let rows = rows.map(|(index, encoding)| {
+                    let names = archive.sample_names(encoding, SAMPLES);
+                    row(index, encoding, names, &view, cx)
+                });
+                let selected = NameEncoding::ALL.iter().position(|it| *it == current);
+                let group = RadioGroup::vertical("encodings")
+                    .gap_0()
+                    .p(px(FOCUS_RING))
+                    .children(rows)
+                    .selected_index(selected)
+                    .on_change({
+                        let (view, scroll) = (view.clone(), scroll.clone());
+                        move |index, window, cx| {
+                            let index = *index;
+                            show_row(index, &scroll);
+                            view.update(cx, |this, cx| {
+                                this.set_encoding(NameEncoding::ALL[index], window, cx);
+                            });
+                        }
+                    });
                 v_flex()
                     .w(width)
                     .gap_1()
@@ -177,29 +209,36 @@ impl ArchiveView {
                     .child(
                         div()
                             .id("encoding-rows")
-                            .role(Role::RadioGroup)
+                            // The component `RadioGroup` has no name for VoiceOver.
+                            .role(Role::Group)
                             .aria_label("Encodings")
                             .max_h(px(height).min(scaled(MAX_HEIGHT).to_pixels(window.rem_size())))
                             .overflow_y_scroll()
-                            .children(rows.map(|(index, encoding)| {
-                                let names = archive.sample_names(encoding, SAMPLES);
-                                row(index, encoding, encoding == current, names, &view, cx)
-                            })),
+                            .track_scroll(&scroll)
+                            .child(group),
                     )
             });
         Some(menu.into_any_element())
     }
 }
 
-/// Shows the names in one encoding.
+/// Scrolls in proportion to the position of a row, so that the row is visible. The rows
+/// have the same height.
+fn show_row(index: usize, scroll: &ScrollHandle) {
+    #[expect(clippy::cast_precision_loss, reason = "the number is small")]
+    let share = index as f32 / (NameEncoding::ALL.len() - 1) as f32;
+    scroll.set_offset(point(px(0.), -scroll.max_offset().y * share));
+}
+
+/// Shows the names in one encoding. A click also closes the menu. An arrow key does not,
+/// so that the user can compare the names in the list.
 fn row(
     index: usize,
     encoding: NameEncoding,
-    is_current: bool,
     names: Vec<String>,
     view: &Entity<ArchiveView>,
-    cx: &gpui_kit::App,
-) -> impl IntoElement + use<> {
+    cx: &App,
+) -> Radio {
     let theme = cx.theme();
     let is_broken = names
         .iter()
@@ -212,51 +251,34 @@ fn row(
     };
     let label = format!("{}: {}", encoding.label(), names.join(", "));
     let view = view.clone();
-    h_flex()
-        .id(("encoding", index))
-        .test_support()
-        .role(Role::RadioButton)
-        .aria_label(label)
-        .aria_selected(is_current)
-        .tab_index(0)
-        .items_start()
-        .gap_1p5()
+    let row = Radio::new(("encoding", index))
+        .small()
+        .accessibility_label(label)
+        .w_full()
         .px_2()
-        .py_0p5()
-        .rounded(px(6.))
+        .py_1()
+        .rounded(theme.radius)
         .hover(|this| this.bg(theme.list_hover))
-        .focus_visible(|this| this.bg(theme.list_hover))
-        .when(is_current, |this| this.bg(theme.list_active))
+        .child(caption(encoding.label(), cx))
         .child(
-            div()
-                .flex_none()
-                .size_4()
-                .pt_0p5()
-                .when(is_current, |this| {
-                    this.child(Icon::new(IconName::Check).xsmall())
-                }),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(caption(encoding.label(), cx))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_3()
-                        .text_size(BODY)
-                        .text_color(color)
-                        .children(
-                            names
-                                .into_iter()
-                                .map(|name| div().flex_1().min_w_0().truncate().child(name)),
-                        ),
+            h_flex()
+                .w_full()
+                .gap_3()
+                .text_size(BODY)
+                .text_color(color)
+                .children(
+                    names
+                        .into_iter()
+                        .map(|name| div().flex_1().min_w_0().truncate().child(name)),
                 ),
-        )
-        .on_click(move |_, window, cx| {
-            view.update(cx, |this, cx| this.set_encoding(encoding, window, cx));
-        })
+        );
+    // The own function of the component does not report a click on the selected row.
+    StatefulInteractiveElement::on_click(row, move |_, _, cx| {
+        view.update(cx, |this, cx| {
+            this.shows_encodings = false;
+            cx.notify();
+        });
+    })
 }
 
 #[cfg(test)]

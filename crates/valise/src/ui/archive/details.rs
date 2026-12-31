@@ -8,7 +8,9 @@ use gpui_kit::{
     Styled as _, Task, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        alert::AlertVariant,
         button::Button,
+        description_list::DescriptionList,
         h_flex,
         input::{Editor, EditorState},
         spinner::Spinner,
@@ -28,7 +30,7 @@ use crate::{
     model::{Content, Listing, Preview, kind::viewer, preview},
     settings::Settings,
     theme::{BODY, CAPTION, content_color, scaled},
-    ui::elements::{caption, equal_digits},
+    ui::elements::{alert, caption, equal_digits},
     work::Work,
 };
 
@@ -232,40 +234,26 @@ impl ArchiveView {
             _ => None,
         };
         let refusal = refusal.map(|reason| {
-            h_flex()
-                .items_start()
-                .gap_1p5()
-                .p_2()
-                .rounded(px(6.))
-                .bg(cx.theme().red.opacity(0.08))
-                .text_size(CAPTION)
-                .line_height(relative(1.45))
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .small()
-                        .text_color(cx.theme().red),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(format!("Valise does not extract this item. {reason}.")),
-                )
+            let text = format!("Valise does not extract this item. {reason}.");
+            alert(
+                "refusal",
+                IconName::TriangleAlert,
+                AlertVariant::Error,
+                text,
+            )
+            .rounded(cx.theme().radius)
+            .text_size(CAPTION)
         });
         let preview = self.render_preview(cx);
         let facts = v_flex()
             .flex_none()
-            .gap_1()
+            .gap_2()
             .px(px(PADDING))
             .pt_2()
             .pb_3()
             .font_features(equal_digits())
             .children(refusal)
-            .children(
-                facts
-                    .into_iter()
-                    .map(|(label, value)| fact(label, value, cx)),
-            );
+            .child(render_facts(facts));
         Some(
             v_flex()
                 .id("details")
@@ -293,7 +281,7 @@ impl ArchiveView {
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .rounded(px(6.))
+                .rounded(cx.theme().radius)
                 .bg(cx.theme().muted)
                 .child(content)
                 .into_any_element()
@@ -329,7 +317,7 @@ impl ArchiveView {
                     img(image.clone())
                         .w(px(fit(image).0))
                         .h(px(fit(image).1))
-                        .rounded(px(4.)),
+                        .rounded(cx.theme().radius),
                 )
                 .child(caption(
                     format!(
@@ -578,20 +566,20 @@ fn permissions(mode: u16) -> String {
         .collect()
 }
 
-fn fact(label: &'static str, value: String, cx: &App) -> impl IntoElement + use<> {
-    h_flex()
-        .w_full()
-        .items_start()
-        .text_size(CAPTION)
-        .line_height(relative(1.45))
-        .child(
-            div()
-                .flex_none()
-                .w(scaled(LABEL_WIDTH))
-                .text_color(cx.theme().muted_foreground)
-                .child(label),
+/// Shows names with their values in two columns.
+fn render_facts(facts: Facts) -> DescriptionList {
+    let list = DescriptionList::horizontal()
+        .columns(1)
+        .bordered(false)
+        .label_width(scaled(LABEL_WIDTH));
+    let text = || div().text_size(CAPTION).line_height(relative(1.45));
+    facts.into_iter().fold(list, |list, (label, value)| {
+        list.item(
+            text().child(label).into_any_element(),
+            text().line_clamp(3).child(value).into_any_element(),
+            1,
         )
-        .child(div().flex_1().min_w_0().line_clamp(3).child(value))
+    })
 }
 
 #[cfg(test)]

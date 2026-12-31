@@ -2,7 +2,7 @@
 
 use std::{fs, path::Path};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use valise_core::{CreateFormat, CreateOptions};
 
 use super::*;
@@ -164,4 +164,29 @@ fn each_archive_can_have_another_folder(cx: &mut TestAppContext) {
     window.cx.simulate_path_prompt_response(|_| None);
     window.settle();
     assert_eq!(states(&window), "df");
+}
+
+#[gpui_kit::test]
+fn a_second_return_after_stop_keeps_the_next_archive(cx: &mut TestAppContext) {
+    let folder = folder();
+    let items = ["a", "b"].map(|name| (format!("{name}.zip"), format!("{name}.txt")));
+    let archives =
+        items.map(|(name, item)| archive_file(folder.path(), &name, &[(&item, &b"new"[..])]));
+    let mut window = open_archives(Vec::new(), folder.path(), Values::default(), cx);
+    let view = window.view.clone();
+    window.cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.add(archives.to_vec(), window, cx));
+        // The background threads wait until the end of the function.
+        window.press("tab", cx);
+        assert_eq!(window.find(("stop", 1_usize)).focused(), Some(true));
+        window.press("enter", cx);
+        assert_eq!(view.read(cx).rows.len(), 2);
+        window.press("enter", cx);
+    });
+    window.settle();
+    assert!(!folder.path().join("a.txt").exists());
+    assert!(folder.path().join("b.txt").exists());
+    // No button has the focus any more, but the keys of the window still work.
+    window.press("cmd-,");
+    assert!(window.has_dialog());
 }

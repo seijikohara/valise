@@ -16,6 +16,7 @@ valise_libarchive = { path = "crates/valise_libarchive" }
 valise_macos = { path = "crates/valise_macos" }
 
 # The library contains GPUI, so the app always has a matching version of both.
+# The feature `syntect` colors the source code in the preview of a file.
 gpui-kit = { version = "1.2.0", features = ["syntect"] }
 
 anyhow = "1"
