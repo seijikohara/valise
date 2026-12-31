@@ -270,11 +270,8 @@ impl ExtractJob {
         let (moves_to_trash, reveals_items) = (settings.moves_to_trash, settings.reveals_items);
         let files = self.archive.files();
         if moves_to_trash && is_complete && has_unsaved(&files, cx) {
-            self.trash_problem = Some(
-                "The archive did not move to the Trash, because it has unsaved changes. Save or \
-                 discard the changes first."
-                    .into(),
-            );
+            self.trash_problem =
+                Some("The archive has unsaved changes and did not move to the Trash.".into());
         } else if moves_to_trash && is_complete {
             for file in files {
                 if let Err(error) = desktop.move_to_trash(&file) {

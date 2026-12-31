@@ -323,6 +323,15 @@ pub const OTHER: &[(&str, Draw)] = &[
         scene.press("cmd-s")?;
         scene.picture()
     }),
+    ("other-saved-large", |home, appearance| {
+        let path = home.join("Downloads/Trip.zip");
+        std::fs::copy(demo::trip(home)?, &path)?;
+        let mut scene = narrow(&path, large_text(), appearance)?;
+        scene.add(vec![demo::trip_files(home)?])?;
+        scene.click("keep-both")?;
+        scene.press("cmd-s")?;
+        scene.picture()
+    }),
     ("other-replace-folder", |home, appearance| {
         let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
         scene.add(vec![demo::trip_files(home)?])?;
@@ -354,6 +363,19 @@ pub const OTHER: &[(&str, Draw)] = &[
             ..Values::default()
         };
         let mut scene = changes(home, values, appearance)?;
+        scene.press("escape cmd-e")?;
+        scene.picture()
+    }),
+    ("other-unsaved-archive-large", |home, appearance| {
+        let folder = home.join(format!("Shared/{appearance:?}"));
+        std::fs::create_dir_all(&folder)?;
+        let values = Values {
+            destination: Destination::Folder,
+            folder: Some(folder),
+            moves_to_trash: true,
+            ..large_text()
+        };
+        let mut scene = narrow_changes(home, values, appearance)?;
         scene.press("escape cmd-e")?;
         scene.picture()
     }),
