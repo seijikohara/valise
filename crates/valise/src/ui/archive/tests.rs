@@ -505,3 +505,15 @@ fn raw_zip(name: &[u8]) -> Vec<u8> {
     .concat();
     [file, directory, end].concat()
 }
+
+#[gpui_kit::test]
+fn a_held_shortcut_leaves_the_search_empty(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.press("cmd-f");
+    // The user releases the Command key first, so the letter repeats.
+    window.repeat("f");
+    window.release("f");
+    assert!(!window.read(|view, cx| view.is_searching(cx)));
+    window.hold("f");
+    assert_eq!(window.read(|view, cx| view.search.read(cx).value()), "ffff");
+}

@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext as _, Context, ElementId, Entity, Render, TestAppContext, VisualTestContext,
-    Window,
+    App, AppContext as _, Context, ElementId, Entity, KeyDownEvent, Keystroke, PlatformInput,
+    Render, TestAppContext, VisualTestContext, Window,
     base::Root,
     component::WindowExt as _,
     test::{TestEventExt as _, TestWindowExt as _},
@@ -131,13 +131,34 @@ impl<V: Render> TestWindow<V> {
     }
 
     /// Holds a key until it repeats.
-    pub fn hold(&mut self, key: &str) {
+    pub fn hold(&mut self, key: &'static str) {
+        self.key_down(key, false);
+        self.repeat(key);
+    }
+
+    /// Repeats a key that is down.
+    pub fn repeat(&mut self, key: &'static str) {
         const REPETITIONS: usize = 3;
-        for repetition in 0..=REPETITIONS {
-            self.cx
-                .update(|window, cx| window.key_down(key, repetition > 0, cx));
-            self.settle();
+        for _ in 0..REPETITIONS {
+            self.key_down(key, true);
         }
+    }
+
+    fn key_down(&mut self, key: &'static str, is_held: bool) {
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap().with_simulated_ime(),
+            is_held,
+            prefer_character_input: false,
+        };
+        let character = event.keystroke.key_char.clone();
+        self.cx.update(|window, cx| {
+            let result = window.dispatch_event(PlatformInput::KeyDown(event), cx);
+            // macOS types the character if no part of the window uses the key.
+            if let Some(character) = character.filter(|_| result.propagate) {
+                window.input(&character, cx);
+            }
+        });
+        self.settle();
     }
 
     pub fn release(&mut self, key: &str) {
@@ -153,6 +174,60 @@ impl<V: Render> TestWindow<V> {
     pub fn click(&mut self, id: impl Into<ElementId>) {
         self.cx.update(|window, cx| window.click(id, cx));
         self.settle();
+    }
+
+    /// Clicks an element inside another one with the ID `scope`.
+    pub fn click_within(&mut self, scope: impl Into<ElementId>, id: impl Into<ElementId>) {
+        self.cx
+            .update(|window, cx| window.within(scope).click(id, cx));
+        self.settle();
+    }
+
+    /// Selects a page of the settings.
+    pub fn select_page(&mut self, position: usize) {
+        self.cx.update(|window, cx| {
+            let sidebar = ElementId::from("settings-sidebar");
+            let mut items = window.find_all("sidebar-item");
+            items.retain(|item| item.path().contains(&sidebar));
+            // The parent of the item gets the clicks.
+            let [.., row, _] = items[position].path() else {
+                panic!("the item is in no row");
+            };
+            window.click(row.clone(), cx);
+        });
+        self.settle();
+    }
+
+    /// Returns the tree that VoiceOver reads.
+    fn accessibility_tree(&mut self) -> serde_json::Value {
+        self.cx.simulate_accessibility_activation();
+        let tree = self.cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        serde_json::from_str(&tree).unwrap()
+    }
+
+    /// Returns the names of the elements with a role, as VoiceOver reads them.
+    pub fn accessible_names(&mut self, role: &str) -> Vec<String> {
+        let tree = self.accessibility_tree();
+        let nodes = tree["nodes"].as_object().unwrap().values();
+        nodes
+            .filter(|node| node["aria"]["role"] == role)
+            .filter_map(|node| {
+                let aria = &node["aria"];
+                let name = aria["label"].as_str().or(aria["value"].as_str());
+                name.map(ToOwned::to_owned)
+            })
+            .collect()
+    }
+
+    /// Returns the role of the element with the focus, as VoiceOver reads it.
+    pub fn focused_role(&mut self) -> Option<String> {
+        let tree = self.accessibility_tree();
+        let focus = tree["gpui_focus"].as_str()?;
+        let role = tree["nodes"][focus]["aria"]["role"].as_str();
+        role.map(ToOwned::to_owned)
     }
 
     pub fn read<T>(&self, read: impl FnOnce(&V, &App) -> T) -> T {

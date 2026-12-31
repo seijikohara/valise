@@ -67,19 +67,27 @@ pub const DOCUMENTED: &[(&str, Draw)] = &[
 
 /// Other states that show problems of the layout.
 pub const OTHER: &[(&str, Draw)] = &[
-    ("other-settings-general", |home, appearance| {
+    ("other-settings-extraction", |home, appearance| {
         let values = Values {
             destination: Destination::Folder,
             folder: Some(home.join("Desktop/Trips")),
             ..Values::default()
         };
-        settings(values, None, appearance)
+        settings(values, 0, appearance)
     }),
-    ("other-settings-compress", |_, appearance| {
-        settings(Values::default(), Some(1), appearance)
+    ("other-settings-compression", |_, appearance| {
+        settings(Values::default(), 1, appearance)
     }),
     ("other-settings-file-types", |_, appearance| {
-        settings(Values::default(), Some(2), appearance)
+        settings(Values::default(), 2, appearance)
+    }),
+    ("other-settings-appearance", |_, appearance| {
+        settings(Values::default(), 3, appearance)
+    }),
+    ("other-settings-wide", |home, appearance| {
+        let mut scene = archive(&demo::trip(home)?, Values::default(), appearance)?;
+        scene.press("cmd-,")?;
+        scene.picture()
     }),
     ("other-extract", |home, appearance| {
         let folder = home.join(format!("Library/{appearance:?}"));
@@ -267,8 +275,22 @@ pub const OTHER: &[(&str, Draw)] = &[
     ("other-large-compress", |home, appearance| {
         compress(home, large_text(), appearance)?.picture()
     }),
-    ("other-large-settings", |_, appearance| {
-        settings(large_text(), None, appearance)
+    ("other-large-settings-extraction", |home, appearance| {
+        let values = Values {
+            destination: Destination::Folder,
+            folder: Some(home.join("Desktop/Trips")),
+            ..large_text()
+        };
+        settings(values, 0, appearance)
+    }),
+    ("other-large-settings-compression", |_, appearance| {
+        settings(large_text(), 1, appearance)
+    }),
+    ("other-large-settings-file-types", |_, appearance| {
+        settings(large_text(), 2, appearance)
+    }),
+    ("other-large-settings-appearance", |_, appearance| {
+        settings(large_text(), 3, appearance)
     }),
     ("other-large-extract", |home, appearance| {
         extract(home, large_text(), appearance)?.picture()
@@ -508,11 +530,7 @@ fn extract(
 }
 
 /// Shows a page of the settings in front of the first window.
-fn settings(
-    values: Values,
-    page: Option<usize>,
-    appearance: WindowAppearance,
-) -> Result<RgbaImage> {
+fn settings(values: Values, page: usize, appearance: WindowAppearance) -> Result<RgbaImage> {
     const UTILITY: &str = "/System/Library/CoreServices/Applications/Archive Utility.app";
     let size = start::window_size(f32::from(values.text_size) / 16.);
     let mut scene = Scene::open(values, size, appearance, StartView::new)?;
@@ -523,9 +541,14 @@ fn settings(
         scene.set_apps(extension, &["/Applications/Valise.app"]);
     }
     scene.press("cmd-,")?;
-    if let Some(page) = page {
-        scene.click(page)?;
-    }
+    scene.update(|window, cx| {
+        let mut items = window.find_all("sidebar-item");
+        items.retain(|item| item.path().contains(&"settings-sidebar".into()));
+        // The parent of the item gets the clicks.
+        if let [.., row, _] = items[page].path() {
+            window.click(row.clone(), cx);
+        }
+    })?;
     scene.picture()
 }
 

@@ -7,7 +7,7 @@ use gpui_kit::{
     div,
 };
 
-use super::{about, commands, settings};
+use super::{about, commands, repeats::ignore_foreign_repeats, settings};
 use crate::{
     actions::{
         About, CloseWindow, CompressFiles, Minimize, OpenArchive, ShowCommands, ShowSettings,
@@ -22,7 +22,7 @@ const DROP_GROUP: &str = "window";
 /// Returns the area of a window with the commands that work in every window.
 pub fn frame(focus: &FocusHandle, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
-    v_flex()
+    ignore_foreign_repeats(v_flex())
         .id("window")
         .group(DROP_GROUP)
         .key_context(WINDOW_CONTEXT)
@@ -33,7 +33,7 @@ pub fn frame(focus: &FocusHandle, cx: &App) -> Stateful<Div> {
         .on_action(|_: &OpenArchive, _, cx| windows::select_archives(cx))
         .on_action(|_: &CompressFiles, _, cx| windows::select_files(cx))
         .on_action(|_: &ShowSettings, window, cx| {
-            settings::open(settings::Page::default(), window, cx);
+            settings::open(window, cx);
         })
         .on_action(|_: &ShowCommands, window, cx| commands::open(window, cx))
         .on_action(|_: &About, window, cx| about::open(window, cx))
