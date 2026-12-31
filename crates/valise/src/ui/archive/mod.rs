@@ -138,14 +138,8 @@ impl ArchiveView {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let subscriptions = vec![
             windows::follow_appearance(window, cx),
-            chrome::keep_focus(window, cx, |this| {
-                // The list is only visible with items.
-                if this.list.rows.is_empty() {
-                    &this.focus
-                } else {
-                    &this.list.focus
-                }
-            }),
+            // In the list, the next Return would start an extraction.
+            chrome::keep_focus(window, cx, |this| &this.focus),
             cx.observe_global_in::<Settings>(window, |this, window, cx| {
                 this.update_rows(cx);
                 this.find_left_out(window, cx);

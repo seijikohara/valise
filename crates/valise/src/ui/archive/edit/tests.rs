@@ -49,6 +49,26 @@ impl TestWindow<ArchiveView> {
         })
     }
 
+    /// Waits until a closed dialog has returned the focus.
+    fn wait_for_dialog(&mut self) {
+        self.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        self.settle();
+    }
+
+    /// Checks that the keys of the window work, and that Return has no effect.
+    fn assert_only_window_keys(&mut self) {
+        self.press("enter");
+        assert!(!self.read(|view, _| view.is_busy()));
+        assert_eq!(self.notices(), 0);
+        self.press("cmd-,");
+        assert!(self.has_dialog());
+        self.press("escape");
+        self.wait_for_dialog();
+        assert!(!self.has_dialog());
+    }
+
     fn label(&mut self, position: usize) -> String {
         let row = self.read(|view, _| ("item", view.list.order[position].index()));
         let label = self
@@ -179,7 +199,7 @@ fn the_loss_of_a_hidden_item_is_a_question(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_list_gets_the_focus_of_a_button_that_disappears(cx: &mut TestAppContext) {
+fn the_window_gets_the_focus_of_a_button_that_disappears(cx: &mut TestAppContext) {
     let (folder, mut window) = open_items(cx);
     let map = folder.path().join("map.pdf");
     write(&map, b"map");
@@ -187,20 +207,38 @@ fn the_list_gets_the_focus_of_a_button_that_disappears(cx: &mut TestAppContext) 
     window.tab_to("Do not add “map.pdf”");
     window.press("enter");
     assert_eq!(window.change_count(), 0);
-    window.press("end");
-    assert_eq!(window.rows(), ["trip", "photos", "plan.txt*"]);
+    window.assert_only_window_keys();
     // A dialog gives the focus back to the button that opened it. The button is gone too.
+    window.click(("item", 0_usize));
     window.press("cmd-backspace");
     window.tab_to("Discard");
     window.press("enter");
     window.click("confirm");
     assert_eq!(window.change_count(), 0);
-    window
-        .cx
-        .executor()
-        .advance_clock(std::time::Duration::from_secs(1));
-    window.press("home");
-    assert_eq!(window.rows(), ["trip*", "photos", "plan.txt"]);
+    window.wait_for_dialog();
+    window.assert_only_window_keys();
+    assert!(!folder.path().join("trip").exists());
+}
+
+#[gpui_kit::test]
+fn a_second_return_after_the_last_new_file_keeps_the_archive(cx: &mut TestAppContext) {
+    let folder = folder();
+    let archive = archive_file(folder.path(), "trip.zip", ITEMS);
+    let map = folder.path().join("map.pdf");
+    write(&map, b"map");
+    let values = Values {
+        moves_to_trash: true,
+        ..Values::default()
+    };
+    let mut window = TestWindow::open(values, cx, |window, cx| {
+        ArchiveView::new(archive, window, cx)
+    });
+    window.add(vec![map]);
+    window.tab_to("Do not add “map.pdf”");
+    window.press("enter enter");
+    assert_eq!(window.change_count(), 0);
+    assert!(!folder.path().join("trip").exists());
+    assert!(window.desktop.trash.borrow().is_empty());
 }
 
 #[gpui_kit::test]

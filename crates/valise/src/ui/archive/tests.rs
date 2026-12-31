@@ -598,3 +598,42 @@ fn a_held_shortcut_leaves_the_search_empty(cx: &mut TestAppContext) {
     window.hold("f");
     assert_eq!(window.read(|view, cx| view.search.read(cx).value()), "ffff");
 }
+
+#[gpui_kit::test]
+fn a_second_return_after_stop_starts_no_extraction(cx: &mut TestAppContext) {
+    const MAX_STEPS: usize = 40;
+    let (folder, mut window) = open_items(cx);
+    window.cx.update(|window, cx| {
+        // The test of the archive waits until the end of the function.
+        window.press("cmd-t", cx);
+        let has_focus = (0..MAX_STEPS).any(|_| {
+            window.press("tab", cx);
+            window.find("stop").focused() == Some(true)
+        });
+        assert!(has_focus);
+        window.press("enter", cx);
+    });
+    window.settle();
+    assert!(!window.has("stop"));
+    // A complete test has a message.
+    assert_eq!(window.notices(), 0);
+    window.press("enter");
+    assert!(!folder.path().join("trip").exists());
+}
+
+#[gpui_kit::test]
+fn the_keys_of_the_window_work_after_a_failed_reload(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    fs::remove_file(folder.path().join("trip.zip")).unwrap();
+    window.press("cmd-r");
+    assert!(window.read(|view, _| matches!(view.state, State::Failed(_))));
+    window.press("cmd-,");
+    assert!(window.has_dialog());
+    window.press("escape");
+    window.cx.executor().advance_clock(Duration::from_secs(1));
+    window.settle();
+    // The window does not exist after the key.
+    window.cx.update(|window, cx| window.press("cmd-w", cx));
+    window.cx.run_until_parked();
+    assert!(window.cx.windows().is_empty());
+}
