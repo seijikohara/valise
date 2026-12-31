@@ -5,10 +5,14 @@ use gpui_kit::{
     component::WindowExt as _,
 };
 
-/// The latest key that the user pressed for the element with the keyboard focus.
-/// The value is absent for a key that performed a command.
 #[derive(Default)]
-struct Press(Option<(String, Option<FocusHandle>)>);
+struct Press {
+    /// The latest key that the user pressed for the element with the keyboard focus.
+    /// The value is absent for a key that performed a command.
+    key: Option<(String, Option<FocusHandle>)>,
+    /// Whether a key from another place repeats now.
+    is_foreign: bool,
+}
 
 impl Global for Press {}
 
@@ -23,11 +27,20 @@ pub fn ignore_foreign_repeats<E: InteractiveElement>(element: E) -> E {
         .capture_key_up(on_key_up)
 }
 
+/// Returns whether a key from another place repeats now. A field tells its owner about
+/// Return before [`ignore_foreign_repeats`] can stop the key.
+pub fn has_foreign_repeat(cx: &App) -> bool {
+    cx.try_global::<Press>()
+        .is_some_and(|press| press.is_foreign)
+}
+
 fn on_key_down(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
-    let press = Some((event.keystroke.key.clone(), window.focused(cx)));
+    let key = Some((event.keystroke.key.clone(), window.focused(cx)));
+    let press = cx.default_global::<Press>();
+    press.is_foreign = event.is_held && press.key != key;
     if !event.is_held {
-        cx.set_global(Press(press));
-    } else if cx.default_global::<Press>().0 != press && window.has_focused_input(cx) {
+        press.key = key;
+    } else if press.is_foreign && window.has_focused_input(cx) {
         window.prevent_default();
         cx.stop_propagation();
     }
@@ -35,8 +48,9 @@ fn on_key_down(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
 
 fn on_key_up(event: &KeyUpEvent, _: &mut Window, cx: &mut App) {
     let press = cx.default_global::<Press>();
+    press.is_foreign = false;
     // The user can press the next key before the release of the previous key.
-    if (press.0.as_ref()).is_some_and(|(key, _)| *key == event.keystroke.key) {
-        press.0 = None;
+    if (press.key.as_ref()).is_some_and(|(key, _)| *key == event.keystroke.key) {
+        press.key = None;
     }
 }

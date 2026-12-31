@@ -111,6 +111,7 @@ fn a_held_return_only_selects_the_size(cx: &mut TestAppContext) {
     window.click("split");
     window.press("end enter");
     window.input("7");
+    window.release("7");
     window.click("split");
     window.press("home enter");
     window.click("split");
@@ -119,6 +120,28 @@ fn a_held_return_only_selects_the_size(cx: &mut TestAppContext) {
     window.read(|view, _| assert!(view.is_editing()));
     window.release("enter");
     window.press("enter");
+    assert!(folder.path().join("trip.zip").exists());
+}
+
+#[gpui_kit::test]
+fn the_first_return_after_voiceover_selected_the_size_creates_the_archive(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    window.click("split");
+    window.press("end enter");
+    window.input("7");
+    window.release("7");
+    window.click("split");
+    window.press("home enter");
+    // VoiceOver selects a row without a key.
+    let split = window.read(|view, _| view.inputs.split.clone());
+    window.cx.update(|_, cx| {
+        split.update(cx, |_, cx| {
+            cx.emit(SelectEvent::Confirm(Some(Split::Other.label())));
+        });
+    });
+    window.settle();
+    assert_eq!(window.read(|view, _| view.form.split), Split::Other);
+    window.press_down("enter");
     assert!(folder.path().join("trip.zip").exists());
 }
 

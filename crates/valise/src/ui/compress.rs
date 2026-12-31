@@ -29,6 +29,7 @@ use super::{
     dialogs::{Question, ask, ask_to_delete},
     elements::{caption, status_bar},
     progress::progress_bar,
+    repeats::has_foreign_repeat,
 };
 use crate::{
     actions::dispatch,
@@ -57,9 +58,6 @@ pub struct CompressView {
     /// What the archive will contain. `None` means that the app still counts.
     survey: Option<Result<Survey, Error>>,
     state: State,
-    /// Whether the key that selected the size of the parts is still down. Its repetitions
-    /// arrive in the field for another size, and must not start the work.
-    is_key_down: bool,
     /// The size of the window for the content in the last drawing.
     size: Size<Pixels>,
     _surveying: Option<Work>,
@@ -134,7 +132,8 @@ impl CompressView {
             subscriptions.push(
                 cx.subscribe_in(input, window, |this, _, event, window, cx| match event {
                     InputEvent::Change => this.read_inputs(cx),
-                    InputEvent::PressEnter { .. } if this.is_key_down => {}
+                    // A held key can come from another place, such as the list of the sizes.
+                    InputEvent::PressEnter { .. } if has_foreign_repeat(cx) => {}
                     InputEvent::PressEnter { .. } => this.start(None, window, cx),
                     InputEvent::Focus | InputEvent::Blur => {}
                 }),
@@ -146,7 +145,6 @@ impl CompressView {
             inputs,
             survey: None,
             state: State::Editing { error: None },
-            is_key_down: false,
             size: size(px(WIDTH), px(INITIAL_HEIGHT)),
             _surveying: None,
             _subscriptions: subscriptions,
@@ -193,7 +191,6 @@ impl CompressView {
     fn select_split(&mut self, split: Split, window: &mut Window, cx: &mut Context<Self>) {
         self.change(|form| form.split = split, window, cx);
         if split == Split::Other {
-            self.is_key_down = window.last_input_was_keyboard();
             self.inputs
                 .part_size
                 .update(cx, |input, cx| input.focus(window, cx));
@@ -556,7 +553,6 @@ impl Render for CompressView {
                 .inset_0(),
             );
         chrome::frame(&self.focus, cx)
-            .capture_key_up(cx.listener(|this, _, _, _| this.is_key_down = false))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.receive(paths.paths(), window, cx);
             }))
