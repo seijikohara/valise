@@ -158,13 +158,14 @@ fn render_invitation(cx: &App) -> Empty {
 /// Draws a case that is full of colored blocks, in the way of the band.
 fn render_case(cx: &App) -> impl IntoElement + use<> {
     let line = cx.theme().muted_foreground;
+    let radius = cx.theme().radius_tokens();
     v_flex()
         .items_center()
         .child(
             div()
                 .w(px(56.))
                 .h(px(12.))
-                .rounded_t(px(6.))
+                .rounded_t(radius.md)
                 .border_2()
                 .border_b_0()
                 .border_color(line),
@@ -173,14 +174,14 @@ fn render_case(cx: &App) -> impl IntoElement + use<> {
             h_flex()
                 .p(px(6.))
                 .gap(px(2.))
-                .rounded(px(10.))
+                .rounded(radius.lg)
                 .border_2()
                 .border_color(line)
                 .children(SEGMENTS.map(|(content, width)| {
                     div()
                         .w(px(width))
                         .h(px(36.))
-                        .rounded(px(4.))
+                        .rounded(radius.sm)
                         .bg(content_color(content, cx))
                 })),
         )

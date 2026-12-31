@@ -1,10 +1,11 @@
 //! The choices for a new archive.
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+        alert::AlertVariant,
         button::Button,
         checkbox::Checkbox,
         empty::{Empty, EmptyHeader},
@@ -26,7 +27,7 @@ use crate::{
     theme::{BODY, CAPTION, scaled},
     ui::{
         dialogs::{Report, report},
-        elements::{caption, choice, empty_description, icon_button, quiet_icon},
+        elements::{alert, caption, choice, empty_description, icon_button, quiet_icon},
     },
 };
 
@@ -67,25 +68,19 @@ impl CompressView {
             .child(self.render_metadata(is_editing, cx))
             .child(self.render_exclusions(is_editing, cx))
             .children(issues.map(|issues| {
-                notice(
-                    IconName::TriangleAlert,
-                    cx.theme().yellow,
-                    issue_title(&issues).into(),
-                    Some(
-                        Button::new("show-issues")
-                            .outline()
-                            .xsmall()
-                            .label("Show the names")
-                            .on_click(move |_, window, cx| {
-                                report(issue_report(&issues), window, cx);
-                            }),
-                    ),
-                    cx,
-                )
+                let text = issue_title(&issues);
+                let button = Button::new("show-issues")
+                    .outline()
+                    .xsmall()
+                    .label("Show the names")
+                    .on_click(move |_, window, cx| report(issue_report(&issues), window, cx));
+                render_issues(text, button, cx)
             }))
-            .children(
-                error.map(|error| notice(IconName::CircleAlert, cx.theme().red, error, None, cx)),
-            )
+            .children(error.map(|error| {
+                alert("error", IconName::CircleAlert, AlertVariant::Error, error)
+                    .rounded(cx.theme().radius)
+                    .text_size(CAPTION)
+            }))
     }
 
     fn render_items(&self, is_editing: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -137,7 +132,7 @@ impl CompressView {
         });
         v_flex()
             .w_full()
-            .rounded(px(10.))
+            .rounded(theme.radius_lg)
             .border_1()
             .border_color(theme.border)
             .child(
@@ -455,25 +450,25 @@ fn line(checkbox: Checkbox) -> Div {
     h_flex().h(scaled(CONTROL_HEIGHT)).child(checkbox)
 }
 
-/// Shows a problem at the end of the form.
-fn notice(
-    icon: IconName,
-    color: gpui_kit::Hsla,
-    text: SharedString,
-    action: Option<Button>,
-    cx: &App,
-) -> AnyElement {
+/// Shows the problems of the names, with the button that lists the names.
+///
+/// The component `Alert` accepts only a text as its content, so a message with a
+/// button cannot use the component.
+fn render_issues(text: String, button: Button, cx: &App) -> Div {
+    let theme = cx.theme();
     h_flex()
         .w_full()
         .gap_2()
         .px_3()
         .py_2()
-        .rounded(px(6.))
-        .bg(color.opacity(0.1))
+        .rounded(theme.radius)
+        .bg(theme.yellow.opacity(0.1))
         .text_size(CAPTION)
-        .text_color(cx.theme().foreground)
-        .child(Icon::new(icon).small().text_color(color))
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .small()
+                .text_color(theme.yellow),
+        )
         .child(div().flex_1().min_w_0().child(text))
-        .children(action)
-        .into_any_element()
+        .child(button)
 }

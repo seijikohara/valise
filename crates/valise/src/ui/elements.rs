@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, Div, ElementId, FontFeatures, Hsla, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window,
+    App, Div, ElementId, FontFeatures, ParentElement as _, SharedString, Styled as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
+        alert::{Alert, AlertVariant},
         button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
         h_flex,
@@ -14,6 +14,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
+    relative,
 };
 
 use crate::{
@@ -77,20 +78,20 @@ pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// Shows an important state above the content of a page.
-pub fn banner(icon: IconName, color: Hsla, content: impl IntoElement, cx: &App) -> Div {
-    h_flex()
+/// Shows an important state. The text must also name the state.
+pub fn alert(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    variant: AlertVariant,
+    text: impl Into<SharedString>,
+) -> Alert {
+    Alert::new(id, text.into())
+        .with_variant(variant)
+        .icon(Icon::new(icon))
+        .banner()
+        .small()
         .flex_none()
-        .min_h_10()
-        .gap_2()
-        .px_4()
-        .py_1p5()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .bg(color.opacity(0.08))
-        .text_size(BODY)
-        .child(Icon::new(icon).small().text_color(color))
-        .child(content)
+        .line_height(relative(1.45))
 }
 
 /// Returns a button with only an icon. The tooltip and VoiceOver use `label`.

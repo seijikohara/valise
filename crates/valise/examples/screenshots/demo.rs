@@ -191,6 +191,14 @@ pub fn damaged(home: &Path) -> Result<PathBuf> {
     Ok(archive)
 }
 
+/// Creates an archive without its end, as after a stopped download.
+pub fn incomplete(home: &Path) -> Result<PathBuf> {
+    let archive = home.join("Downloads/Half of the trip.zip");
+    let data = fs::read(trip(home)?)?;
+    fs::write(&archive, &data[..data.len() / 2])?;
+    Ok(archive)
+}
+
 /// Creates an archive with paths outside the folder of the extraction.
 pub fn unsafe_paths(home: &Path) -> Result<PathBuf> {
     let archive = home.join("Downloads/Free maps.zip");

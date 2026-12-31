@@ -65,7 +65,7 @@ pub fn drop_target(text: &'static str, cx: &App) -> impl IntoElement + use<> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded_lg()
+        .rounded(cx.theme().radius_lg)
         .border_2()
         .border_color(theme.primary)
         .bg(theme.background.opacity(0.9))

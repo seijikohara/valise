@@ -19,7 +19,7 @@ use gpui_kit::{
     Pixels, Render, ScrollStrategy, SharedString, Size, Stateful, Styled as _, Subscription,
     UniformListScrollHandle, Window,
     component::{
-        ActiveTheme as _,
+        alert::AlertVariant,
         empty::EmptyContent,
         h_flex,
         input::{InputEvent, InputState},
@@ -34,7 +34,7 @@ use valise_core::{Archive, Control, EntryId, Error, NameEncoding, OpenOptions};
 use self::{check::Check, details::Details};
 use super::{
     chrome,
-    elements::{banner, empty, reading},
+    elements::{alert, empty, reading},
     extraction,
     password::{PasswordForm, Submit},
     progress::progress_bar,
@@ -556,15 +556,15 @@ impl ArchiveView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let damage = content.listing.archive().damage().map(|reason| {
-            banner(
-                IconName::TriangleAlert,
-                cx.theme().red,
-                format!(
-                    "The archive is damaged: {}. The list contains only the readable items.",
-                    format::visible(reason)
-                ),
-                cx,
-            )
+            let text = format!(
+                "The archive is damaged: {}. The list contains only the readable items.",
+                format::visible(reason)
+            );
+            alert("damage", IconName::TriangleAlert, AlertVariant::Error, text)
+                .border_x_0()
+                .border_t_0()
+                .px_4()
+                .text_size(BODY)
         });
         // A question in front of the window waits in all other steps.
         let is_running = |job: &&Entity<ExtractJob>| matches!(job.read(cx).step(), Step::Running);

@@ -440,6 +440,20 @@ pub const OTHER: &[(&str, Draw)] = &[
         scene.press("cmd-t")?;
         scene.picture()
     }),
+    ("other-incomplete", |home, appearance| {
+        let path = demo::incomplete(home)?;
+        archive(&path, Values::default(), appearance)?.picture()
+    }),
+    ("other-incomplete-narrow-large", |home, appearance| {
+        let path = demo::incomplete(home)?;
+        Scene::open(
+            large_text(),
+            archive::MIN_WINDOW_SIZE,
+            appearance,
+            |window, cx| ArchiveView::new(path, window, cx),
+        )?
+        .picture()
+    }),
     ("other-unknown", |home, appearance| {
         let path = home.join("Downloads/Notes.zip");
         std::fs::create_dir_all(home.join("Downloads"))?;
