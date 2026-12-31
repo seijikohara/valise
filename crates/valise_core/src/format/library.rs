@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     Control, CreateFormat, Error,
+    mac_metadata::{Start, has_metadata_name},
     tree::{RawName, Record, RecordKind},
     volumes::{self, VolumeReader, Volumes},
 };
@@ -381,6 +382,22 @@ pub(super) fn list(
                     let position = reader.header_position();
                     positions.push(position);
                     stored_names.restore(&mut record, position);
+                    // The list reads all data of the archive in its order anyway.
+                    if record.kind == RecordKind::File && has_metadata_name(&record.name) {
+                        let mut data = |buffer: &mut [u8]| {
+                            let count = reader.read_data(buffer);
+                            count.map_err(|error| to_error(volumes, control, error))
+                        };
+                        match Start::read(&mut data) {
+                            Ok(start) => record.is_apple_double = Some(start.is_apple_double()),
+                            Err(error @ Error::Damaged { .. }) => {
+                                list.push(record)?;
+                                damage = Some(error_reason(&error));
+                                break;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
                 }
                 list.push(record)?;
             }
@@ -529,6 +546,7 @@ fn single_file(volumes: &Volumes) -> Record {
         mode: None,
         is_encrypted: false,
         is_from_windows: false,
+        is_apple_double: None,
     }
 }
 
@@ -567,6 +585,7 @@ fn to_record(header: Header, format: &str) -> Record {
         mode: Some(permissions(header.mode.into())).filter(|mode| *mode != 0),
         is_encrypted: header.is_encrypted,
         is_from_windows: WINDOWS_FORMATS.iter().any(|name| format.starts_with(name)),
+        is_apple_double: None,
     }
 }
 

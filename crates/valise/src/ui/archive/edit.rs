@@ -504,7 +504,7 @@ fn dropped_question(count: usize) -> Question {
 /// Returns whether the archive keeps the metadata of the Mac.
 fn has_metadata(archive: &Archive) -> bool {
     let mut entries = archive.entries().iter();
-    entries.any(|entry| entry.name.starts_with(METADATA_PREFIX))
+    entries.any(|entry| entry.name.starts_with(METADATA_PREFIX) && entry.is_mac_metadata())
 }
 
 /// Tells the user why a change had no effect.

@@ -34,6 +34,9 @@ pub enum Refusal {
     MissingTarget,
     /// The item is a device, a pipe, or a socket.
     Special,
+    /// The item has the name of a file with metadata of the Mac, and its content is not
+    /// readable. The item can also be an ordinary file.
+    Unidentified,
 }
 
 impl fmt::Display for Refusal {
@@ -47,6 +50,7 @@ impl fmt::Display for Refusal {
             Self::LinkOutside => "The link leads out of the folder",
             Self::MissingTarget => "The archive does not contain the target of the link",
             Self::Special => "The item is a device",
+            Self::Unidentified => "Valise cannot read the item",
         })
     }
 }

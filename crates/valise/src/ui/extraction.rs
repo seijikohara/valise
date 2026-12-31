@@ -248,8 +248,8 @@ pub fn report_refused(extraction: &Extraction, window: &mut Window, cx: &mut App
         Report {
             title: refused_title(extraction.refused.len()).into(),
             text: format!(
-                "{}. The other items could change files outside the folder, or macOS cannot \
-                 create them.",
+                "{}. The other items could change files outside the folder, macOS cannot create \
+                 them, or Valise cannot read them.",
                 files_title(extraction)
             )
             .into(),
@@ -328,6 +328,10 @@ fn exceptions(extraction: &Extraction) -> Option<String> {
     if without_metadata > 0 {
         texts.push(metadata_title(without_metadata) + ".");
     }
+    let hidden = extraction.hidden_files.len();
+    if hidden > 0 {
+        texts.push(hidden_title(hidden) + ".");
+    }
     (!texts.is_empty()).then(|| texts.join(" "))
 }
 
@@ -336,6 +340,14 @@ pub fn metadata_title(count: usize) -> String {
     format!(
         "{} did not get the Mac metadata from the archive",
         format::count(count, "item")
+    )
+}
+
+/// Returns the number of new files that the list of the archive does not show.
+pub fn hidden_title(count: usize) -> String {
+    format!(
+        "The list of the archive hides {} with a name such as “._a.txt”",
+        format::count(count, "extracted file")
     )
 }
 
@@ -364,6 +376,12 @@ mod tests {
         extraction.without_metadata = vec!["b".into()];
         let text = exceptions(&extraction).unwrap();
         assert!(text.ends_with("1 item did not get the Mac metadata from the archive."));
+        extraction.hidden_files = vec!["._c".into()];
+        let text = exceptions(&extraction).unwrap();
+        assert!(
+            text.contains("hides 1 extracted file with a name"),
+            "{text}"
+        );
     }
 
     #[test]

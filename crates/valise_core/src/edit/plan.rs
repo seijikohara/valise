@@ -6,7 +6,7 @@ use super::Changes;
 use crate::{
     Archive, Control, EntryId, Error,
     format::{Flow, Wanted},
-    mac_metadata::{self, FOLDER as METADATA_FOLDER, item_name},
+    mac_metadata::{self, FOLDER as METADATA_FOLDER, Start, item_name},
     safety::split_path,
     tree::{RawName, Record, RecordKind},
 };
@@ -334,21 +334,15 @@ fn apple_doubles(
         password,
         control,
         false,
-        &mut |record, read| {
-            let mut start = [0; mac_metadata::MAGIC.len()];
-            let mut length = 0;
-            while length < start.len() {
-                match read(&mut start[length..]) {
-                    Ok(0) => break,
-                    Ok(count) => length += count,
-                    Err(Error::Damaged { .. } | Error::Unsupported(_)) => return Ok(Flow::Broken),
-                    Err(error) => return Err(error),
+        &mut |record, read| match Start::read(read) {
+            Ok(start) => {
+                if start.is_apple_double() {
+                    found.insert(items[&record]);
                 }
+                Ok(Flow::Next)
             }
-            if start[..length] == mac_metadata::MAGIC {
-                found.insert(items[&record]);
-            }
-            Ok(Flow::Next)
+            Err(Error::Damaged { .. } | Error::Unsupported(_)) => Ok(Flow::Broken),
+            Err(error) => Err(error),
         },
     );
     match result {

@@ -585,7 +585,7 @@ fn skips_the_files_of_macos() {
         zip(&[
             ("d/a", b"1"),
             ("d/.DS_Store", b"2"),
-            ("__MACOSX/d/._a", b"3"),
+            ("__MACOSX/d/._a", b"\x00\x05\x16\x07"),
         ]),
     );
     let archive = open(&path);

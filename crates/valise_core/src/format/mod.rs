@@ -321,6 +321,7 @@ mod tests {
             mode: None,
             is_encrypted: false,
             is_from_windows: false,
+            is_apple_double: None,
         }
     }
 

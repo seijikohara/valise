@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     Control, Error,
+    mac_metadata::{Start, has_metadata_name},
     tree::{RawName, Record, RecordKind},
     volumes::{VolumeReader, Volumes},
 };
@@ -28,6 +29,8 @@ pub(crate) use super::zip_volumes::extra_fields;
 
 /// The size of the buffer between the file and the decoder.
 const BUFFER_SIZE: usize = 128 * 1024;
+/// The size of the buffer for the first bytes of many files.
+const START_BUFFER_SIZE: usize = 4096;
 /// The first bytes of a record in the central directory.
 const RECORD_START: &[u8] = b"PK\x01\x02";
 /// The length of a record without its texts.
@@ -96,6 +99,7 @@ pub(super) fn list(
     let mut directory = Vec::new();
     reader.read_to_end(&mut directory).map_err(read_error)?;
 
+    let mut starts = BufReader::with_capacity(START_BUFFER_SIZE, reader.into_inner());
     let mut list = RecordList::new();
     let mut has_weak_encryption = Vec::with_capacity(metadata.len());
     let mut has_strong_encryption = false;
@@ -118,6 +122,17 @@ pub(super) fn list(
             if result.is_ok() {
                 record.kind = RecordKind::Symlink(Some(raw.text(target)));
             }
+        }
+        if record.kind == RecordKind::File
+            && !record.is_encrypted
+            && has_metadata_name(&record.name)
+        {
+            // An unreadable file stays unknown.
+            let file = entry.with_reader(&mut starts, ZipReadOptions::new());
+            let start = file.map_err(to_error).and_then(|mut file| {
+                Start::read(&mut |buffer| file.read(buffer).map_err(read_error))
+            });
+            record.is_apple_double = start.ok().map(|start| start.is_apple_double());
         }
         has_weak_encryption.push(record.is_encrypted && raw.method != METHOD_AES);
         has_strong_encryption |= raw.flags & FLAG_STRONG_ENCRYPTION != 0;
@@ -335,6 +350,7 @@ impl<'a> RawRecord<'a> {
             mode: mode.map(permissions),
             is_encrypted: self.flags & FLAG_ENCRYPTED != 0,
             is_from_windows: WINDOWS_SYSTEMS.contains(&self.system),
+            is_apple_double: None,
         }
     }
 

@@ -10,11 +10,13 @@ use std::{
 use rustix::fs::{XattrFlags, getxattr, setxattr};
 use tempfile::TempDir;
 use valise_core::{
-    Changes, Control, CreateFormat, CreateOptions, EditOptions, Error, ExtractOptions, Extraction,
-    MacMetadata, Selection, create,
+    Changes, ConflictPolicy, Control, CreateFormat, CreateOptions, EditOptions, Error,
+    ExtractOptions, Extraction, MacMetadata, Refusal, RefusedItem, Selection, create,
 };
 
-use crate::common::{MODIFIED, folder, open, paths, replace, tree, write, zip};
+use crate::common::{
+    CpioRecord, MODIFIED, file, find, folder, newc, open, paths, replace, tar, tree, write, zip,
+};
 
 const TAG: &str = "com.apple.metadata:_kMDItemUserTags";
 const RESOURCES: &str = "com.apple.ResourceFork";
@@ -304,7 +306,229 @@ fn an_item_with_another_content_is_no_metadata() {
     write(&path, zip(&[("d/a", b"text"), ("d/._a", b"notes")]));
     let out = folder.path().join("out");
     assert!(restore(&path, &out).without_metadata.is_empty());
-    assert_eq!(tree(&out), ["d/", "d/a=text"]);
+    assert_eq!(tree(&out), ["d/", "d/._a=notes", "d/a=text"]);
+}
+
+/// The start of a file with metadata. No function of macOS accepts the rest.
+const APPLE_DOUBLE: &[u8] = b"\x00\x05\x16\x07 metadata";
+/// The content of an ordinary file.
+const NOTES: &[u8] = b"notes";
+
+/// The archives for the tests with ordinary files. The list of the first three shows the
+/// content of such a file, and the list of the other ones does not.
+const ARCHIVES: [(&str, bool); 5] = [
+    ("a.zip", true),
+    ("a.tar", true),
+    ("a.tar.gz", true),
+    ("a.7z", false),
+    ("a.cpio", false),
+];
+
+fn write_archive(folder: &Path, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    let path = folder.join(name);
+    let tar = || {
+        let records: Vec<_> = files.iter().map(|(name, data)| file(name, data)).collect();
+        tar(&records)
+    };
+    match name {
+        "a.zip" => write(&path, zip(files)),
+        "a.tar" => write(&path, tar()),
+        "a.tar.gz" => {
+            let output = fs::File::create(&path).unwrap();
+            let mut encoder = flate2::write::GzEncoder::new(output, flate2::Compression::fast());
+            std::io::Write::write_all(&mut encoder, &tar()).unwrap();
+            encoder.finish().unwrap();
+        }
+        "a.7z" => {
+            let mut writer = sevenz_rust2::ArchiveWriter::create(&path).unwrap();
+            for (name, data) in files {
+                let entry = sevenz_rust2::ArchiveEntry::new_file(name);
+                writer.push_archive_entry(entry, Some(*data)).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        _ => {
+            let records = (1..).zip(files).map(|(inode, (name, data))| CpioRecord {
+                name,
+                inode,
+                links: 1,
+                data,
+            });
+            write(&path, newc(&records.collect::<Vec<_>>()));
+        }
+    }
+    path
+}
+
+#[test]
+fn an_extraction_loses_no_ordinary_file_with_the_name_of_metadata() {
+    // The files, the new items, and the ones that some lists hide.
+    type Case<'a> = (&'a [(&'a str, &'a [u8])], &'a [&'a str], &'a [&'a str]);
+    let cases: [Case<'_>; 7] = [
+        (
+            &[("x", b"text"), ("._x", NOTES)],
+            &["._x=notes", "x=text"],
+            &["._x"],
+        ),
+        (&[("._x", NOTES)], &["._x=notes"], &["._x"]),
+        // A short file and an empty file have no complete marker.
+        (
+            &[("d/x", b"text"), ("d/._x", b"\0\x05"), ("d/._y", b"")],
+            &["d/", "d/._x=\0\u{5}", "d/._y=", "d/x=text"],
+            &["d/._x", "d/._y"],
+        ),
+        (&[("x", b"text"), ("._x", APPLE_DOUBLE)], &["x=text"], &[]),
+        (
+            &[("d/x", b"text"), ("__MACOSX/d/._x", NOTES)],
+            &[
+                "__MACOSX/",
+                "__MACOSX/d/",
+                "__MACOSX/d/._x=notes",
+                "d/",
+                "d/x=text",
+            ],
+            &["__MACOSX/d/._x"],
+        ),
+        // A folder with metadata appears only for the ordinary file.
+        (
+            &[
+                ("d/x", b"text"),
+                ("__MACOSX/d/._x", APPLE_DOUBLE),
+                ("__MACOSX/e/._z", APPLE_DOUBLE),
+                ("__MACOSX/f/._y", NOTES),
+            ],
+            &[
+                "__MACOSX/",
+                "__MACOSX/f/",
+                "__MACOSX/f/._y=notes",
+                "d/",
+                "d/x=text",
+            ],
+            &["__MACOSX/f/._y"],
+        ),
+        (
+            &[("__MACOSX/x", b"text"), ("__MACOSX/._x", APPLE_DOUBLE)],
+            &["__MACOSX/", "__MACOSX/x=text"],
+            &[],
+        ),
+    ];
+    for (files, expected, hidden) in cases {
+        for (name, shows_content) in ARCHIVES {
+            for functions in [None, Some(functions())] {
+                let folder = folder();
+                let path = write_archive(folder.path(), name, files);
+                let archive = open(&path);
+                let listed: Vec<_> = hidden
+                    .iter()
+                    .map(|path| archive.entry(find(&archive, path)).is_mac_metadata())
+                    .collect();
+                assert_eq!(
+                    listed,
+                    vec![!shows_content; hidden.len()],
+                    "{name} {files:?}"
+                );
+                let options = ExtractOptions {
+                    mac_metadata: functions,
+                    ..ExtractOptions::default()
+                };
+                let out = folder.path().join("out");
+                let result = extract_with(&path, &out, &options).unwrap();
+                let count = expected.iter().filter(|item| !item.ends_with('/')).count();
+                assert_eq!(result.files, count, "{name} {files:?}");
+                assert!(result.refused.is_empty());
+                // The new items get a folder if the list shows more than one item.
+                let root = if out.join("a").exists() {
+                    out.join("a")
+                } else {
+                    out.clone()
+                };
+                assert_eq!(tree(&root), expected, "{name} {files:?}");
+                assert_eq!(result.items.len(), items_at_top(&out), "{name} {files:?}");
+                let mut found: Vec<_> = hidden.iter().map(|path| root.join(path)).collect();
+                found.retain(|_| !shows_content);
+                assert_eq!(result.hidden_files, found, "{name} {files:?}");
+            }
+        }
+    }
+}
+
+fn items_at_top(folder: &Path) -> usize {
+    fs::read_dir(folder).unwrap().count()
+}
+
+#[test]
+fn an_ordinary_file_that_the_list_hides_replaces_nothing() {
+    let folder = folder();
+    let files: [(&str, &[u8]); 2] = [("x", b"text"), ("._x", NOTES)];
+    let path = write_archive(folder.path(), "a.7z", &files);
+    let extract = |conflict| {
+        let out = folder.path().join(format!("{conflict:?}"));
+        write(&out.join("x"), "old");
+        write(&out.join("._x"), "old notes");
+        let options = ExtractOptions {
+            conflict,
+            trash: Some(crate::common::trash(folder.path()).0),
+            ..ExtractOptions::default()
+        };
+        let result = extract_with(&path, &out, &options).unwrap();
+        (tree(&out), result.skipped.len())
+    };
+    let old = ["._x=old notes", "x=old"].map(str::to_owned);
+    assert_eq!(extract(ConflictPolicy::Skip), (old.to_vec(), 2));
+    let (items, _) = extract(ConflictPolicy::Replace);
+    assert_eq!(items, ["._x 2=notes", "._x=old notes", "x=text"]);
+}
+
+#[test]
+fn an_encrypted_file_with_the_name_of_metadata_needs_the_password() {
+    let folder = folder();
+    write(&folder.path().join("d/x"), "text");
+    write(&folder.path().join("d/._x"), NOTES);
+    for format in [CreateFormat::Zip, CreateFormat::SevenZip] {
+        let path = folder.path().join(format!("a.{}", format.extension()));
+        let password = Some("password".to_owned());
+        let options = CreateOptions {
+            format,
+            password: password.clone(),
+            exclusions: Vec::new(),
+            ..CreateOptions::default()
+        };
+        let root = folder.path().join("d");
+        create(&[root], &path, &options, &Control::default()).unwrap();
+        let out = folder.path().join(format!("out {}", format.extension()));
+        let error = extract_with(&path, &out, &ExtractOptions::default()).unwrap_err();
+        assert!(matches!(error, Error::PasswordRequired), "{error}");
+        let options = ExtractOptions {
+            password,
+            ..ExtractOptions::default()
+        };
+        let result = extract_with(&path, &out, &options).unwrap();
+        assert_eq!(tree(&out), ["d/", "d/._x=notes", "d/x=text"]);
+        assert_eq!(result.hidden_files, [out.join("d/._x")]);
+    }
+}
+
+#[test]
+fn an_unreadable_file_with_the_name_of_metadata_is_not_lost_in_silence() {
+    let folder = folder();
+    let mut data = zip(&[("d/x", b"text"), ("d/._x", NOTES)]);
+    // No program knows the method of the second file.
+    for (start, offset) in [(b"PK\x03\x04", 8), (b"PK\x01\x02", 10)] {
+        let headers = data.windows(4).enumerate();
+        let mut positions = headers.filter(|(_, part)| part == start);
+        let position = positions.nth(1).unwrap().0 + offset;
+        data[position] = 77;
+    }
+    let path = folder.path().join("a.zip");
+    write(&path, data);
+    let out = folder.path().join("out");
+    let result = restore(&path, &out);
+    assert_eq!(tree(&out), ["d/", "d/x=text"]);
+    let refused = RefusedItem {
+        path: "d/._x".to_owned(),
+        reason: Refusal::Unidentified,
+    };
+    assert_eq!(result.refused, [refused]);
 }
 
 #[test]

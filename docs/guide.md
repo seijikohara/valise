@@ -103,6 +103,11 @@ To show or hide the files, press <kbd>⇧⌘.</kbd>. Valise remembers your choic
 | Hidden | Valise [restores the Finder tags and the other attributes](#what-the-extracted-files-keep) that the files contain. |
 | Visible | Valise writes the files with the metadata next to your files. |
 
+Valise extracts an ordinary file with a name such as `._a.txt` in both states, because the content of the file decides:
+
+- **ZIP and tar:** The list shows the ordinary file, unless the file is encrypted.
+- **Other formats and encrypted files:** The list hides the file until you show the metadata. After the extraction, a message shows the number of hidden ordinary files.
+
 ### The details and the preview
 
 The details on the right describe the selected item. If nothing is selected, the details describe the archive.

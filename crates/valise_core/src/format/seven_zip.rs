@@ -100,6 +100,8 @@ fn to_record(entry: &ArchiveEntry, is_encrypted: bool) -> Record {
         mode: mode.map(permissions),
         is_encrypted: is_encrypted && entry.has_stream,
         is_from_windows: false,
+        // The test of one file would decompress the whole block.
+        is_apple_double: None,
     }
 }
 

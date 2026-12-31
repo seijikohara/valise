@@ -324,6 +324,7 @@ impl ExtractView {
                                 format!("Extracted {}", format::count(extraction.files, "file"));
                             let refused = extraction.refused.len();
                             let without_metadata = extraction.without_metadata.len();
+                            let hidden = extraction.hidden_files.len();
                             let trash_problem = job.read(cx).trash_problem().cloned();
                             let text = match (&damage, refused) {
                                 (Some(reason), _) => {
@@ -334,6 +335,9 @@ impl ExtractView {
                                     None if without_metadata > 0 => {
                                         let title = extraction::metadata_title(without_metadata);
                                         format!("{text}. {title}")
+                                    }
+                                    None if hidden > 0 => {
+                                        format!("{text}. {}", extraction::hidden_title(hidden))
                                     }
                                     None => text,
                                 },

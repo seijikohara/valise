@@ -382,7 +382,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::{AppContext as _, Empty, Entity, TestAppContext, VisualTestContext};
-    use valise_core::CreateOptions;
+    use valise_core::{CreateFormat, CreateOptions};
 
     use super::*;
     use crate::{
@@ -515,6 +515,33 @@ mod tests {
         }
         assert_eq!(*desktop.trash.borrow(), [file]);
         assert_eq!(*desktop.revealed.borrow(), [folder.path().join("b.txt")]);
+    }
+
+    #[gpui_kit::test]
+    fn an_ordinary_file_with_the_name_of_metadata_does_not_keep_the_archive(
+        cx: &mut TestAppContext,
+    ) {
+        let folder = folder();
+        let options = CreateOptions {
+            format: CreateFormat::SevenZip,
+            ..CreateOptions::default()
+        };
+        let items: [(&str, &[u8]); 2] = [("b.txt", b"new"), ("._b.txt", b"notes")];
+        let file = archive_file_with(folder.path(), "a.7z", &items, options);
+        let values = Values {
+            moves_to_trash: true,
+            ..Values::default()
+        };
+        let (job, cx, desktop) = start(&file, values, cx);
+        let hidden = folder.path().join("._b.txt");
+        job.read_with(&cx, |job, _| {
+            let Step::Done(extraction) = job.step() else {
+                panic!("{:?}", job.step());
+            };
+            assert_eq!(extraction.hidden_files, std::slice::from_ref(&hidden));
+        });
+        assert_eq!(fs::read(hidden).unwrap(), b"notes");
+        assert_eq!(*desktop.trash.borrow(), [file]);
     }
 
     #[gpui_kit::test]

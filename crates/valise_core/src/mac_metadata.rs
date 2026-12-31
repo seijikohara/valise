@@ -13,16 +13,64 @@ use std::{
 use crate::{
     Archive, Control, CreateFormat, EntryId, EntryKind, Error,
     create::{Source, SourceKind},
+    format::Data,
+    tree::RawName,
 };
 
 /// The start of the name of an item with metadata.
-const PREFIX: &str = "._";
+pub const PREFIX: &str = "._";
 /// The folder for these items in a ZIP archive.
 pub const FOLDER: &str = "__MACOSX";
 /// The permissions of these items in a new archive.
 const MODE: u16 = 0o644;
 /// The start of a file with the format AppleDouble.
-pub const MAGIC: [u8; 4] = [0x00, 0x05, 0x16, 0x07];
+const MAGIC: [u8; 4] = [0x00, 0x05, 0x16, 0x07];
+
+/// The first bytes of a file. They tell whether the file contains metadata, because a user
+/// can give the name of such a file to an ordinary one.
+#[derive(Default)]
+pub struct Start(Vec<u8>);
+
+impl Start {
+    /// Reads the first bytes. The next call of `data` returns the bytes after them.
+    pub fn read(data: &mut Data<'_>) -> Result<Self, Error> {
+        let mut start = Self::default();
+        let mut buffer = [0; MAGIC.len()];
+        while start.missing() > 0 {
+            match data(&mut buffer[..start.missing()])? {
+                0 => break,
+                count => start.push(&buffer[..count]),
+            }
+        }
+        Ok(start)
+    }
+
+    /// Adds the next bytes of the file. Ignores the bytes that are not necessary.
+    pub fn push(&mut self, data: &[u8]) {
+        self.0
+            .extend_from_slice(&data[..data.len().min(self.missing())]);
+    }
+
+    fn missing(&self) -> usize {
+        MAGIC.len() - self.0.len()
+    }
+
+    /// Returns whether the file has the format AppleDouble.
+    pub fn is_apple_double(&self) -> bool {
+        self.0 == MAGIC
+    }
+
+    /// Returns the bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Returns whether the name of a record is the name of a file with metadata.
+pub fn has_metadata_name(name: &RawName) -> bool {
+    let name = name.bytes().rsplit(|byte| *byte == b'/').next();
+    name.is_some_and(|name| name.starts_with(PREFIX.as_bytes()))
+}
 
 /// The functions of macOS for the metadata. This crate calls no function of macOS, so the
 /// caller passes them.
@@ -180,6 +228,7 @@ pub fn find(archive: &Archive) -> HashMap<EntryId, EntryId> {
                     rest.push((&entry.children, &archive.entry(*owner).children));
                 }
             } else if entry.kind == EntryKind::File
+                && entry.is_apple_double != Some(false)
                 && entry.refusal.is_none()
                 && entry.record.is_some()
                 && let Some(owner) = entry.name.strip_prefix(PREFIX)
