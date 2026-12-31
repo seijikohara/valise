@@ -216,7 +216,6 @@ Valise refuses an item in three cases, extracts all others, and lists the refuse
 - **Impossible items:** macOS or the volume of the target folder cannot store the item.
 - **Unreadable items:** Valise cannot read a file with a name such as `._a.txt`, and cannot decide whether the file is an ordinary file.
 
-
 | Message | Reason |
 | --- | --- |
 | **The path starts at the root of the disk** | The file would go to a fixed place, such as `/etc` or `C:\`, instead of your folder. |
