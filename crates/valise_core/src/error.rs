@@ -2,7 +2,7 @@
 
 use std::{io, path::PathBuf};
 
-use crate::ExistingItem;
+use crate::{ExistingItem, LeftOutReason};
 
 /// Explains why a function of this crate failed. The text tells the user what
 /// happened, and what to do next.
@@ -136,6 +136,18 @@ pub enum Error {
          255 characters"
     )]
     InvalidName(String),
+    /// An archive cannot contain a new item, so the changes did not start.
+    #[error(
+        "Valise did not change the archive, because it cannot add “{}”: {reason}. Correct the \
+         cause, or remove the item from the changes. Then save again",
+        file_name(.path)
+    )]
+    NotAdded {
+        /// The path on the disk.
+        path: PathBuf,
+        /// The reason that the archive cannot contain the item.
+        reason: LeftOutReason,
+    },
     /// The changes remove all items of an archive.
     #[error(
         "The changes remove all items. Keep at least one item, or move the archive to the Trash in \

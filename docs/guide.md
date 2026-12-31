@@ -282,7 +282,8 @@ The menu **Archive** and the menu of an item, which opens with <kbd>Control</kbd
 - **Folder for added files:** If you select one folder, the files go into the folder. If you select one file, the files go next to it. Otherwise, the files go to the top of the archive.
 - **Existing names:** If the folder contains the name of an added file, Valise asks. **Keep both** adds a number to the added file, and **Replace** removes the existing item.
 - **Names:** A name cannot contain `/` or `\`. Two items in a folder cannot have names that differ only in the case of the letters.
-- **Files that stay outside:** The options for [excluded files](#compress) in the settings also apply to added folders.
+- **Files that stay outside:** The options for [excluded files](#compress) in the settings apply to the content of an added folder. They do not apply to the file or the folder that you add.
+- **Unreadable files:** Valise leaves out the content of an added folder that you have no permission to read. If you cannot read the added file or folder itself, Valise does not change the archive, and shows the reason.
 - **Extraction and preview:** Both use the saved content until you save the changes.
 
 ### How Valise saves the changes

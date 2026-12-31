@@ -21,10 +21,10 @@ use unicode_normalization::UnicodeNormalization as _;
 use self::plan::{Plan, describe};
 use crate::{
     AccessLists, Archive, Control, CreateFormat, CreateOptions, EntryId, EntryKind, Error,
-    ExistingItem, Level, MacMetadata, OpenOptions, Progress, Trash,
+    ExistingItem, LeftOutItem, Level, MacMetadata, OpenOptions, Progress, Trash,
     archive::BUFFER_SIZE,
     control::Meter,
-    create::{FoundItem, Job, METADATA_FOLDER, Source, Sources, measure},
+    create::{FoundItem, Job, METADATA_FOLDER, Source, Sources, Unreadable, measure},
     files::{Moves, copy_attributes, numbered},
     format::Container,
     mac_metadata,
@@ -84,6 +84,13 @@ pub struct EditOptions {
     /// The folder for a small record of the running operation. [`crate::recover`] needs it
     /// after a crash to move the old archive back.
     pub recovery_folder: Option<PathBuf>,
+}
+
+/// The result of [`Changes::save`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Saved {
+    /// The content of the new folders that stayed outside. See [`Changes::left_out`].
+    pub left_out: Vec<LeftOutItem>,
 }
 
 impl Archive {
@@ -326,6 +333,26 @@ impl Changes {
         }
     }
 
+    /// Returns the content of the new folders that [`Self::save`] leaves out. The exclusions
+    /// in the options do not concern the new items themselves.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotAdded`] if the archive cannot contain a new item itself. Returns
+    /// other errors if an item does not exist.
+    pub fn left_out(
+        &self,
+        options: &EditOptions,
+        control: &Control,
+    ) -> Result<Vec<LeftOutItem>, Error> {
+        let path = self.archive.volumes().first();
+        let options = CreateOptions {
+            exclusions: options.exclusions.clone(),
+            ..CreateOptions::default()
+        };
+        Ok(self.sources(&options, path, control)?.left_out)
+    }
+
     /// Writes the archive with all changes, checks it, and replaces the old archive. All
     /// [`EntryId`]s become invalid, so open the archive again.
     ///
@@ -335,10 +362,10 @@ impl Changes {
     /// # Errors
     ///
     /// Returns [`Error::PasswordRequired`] or [`Error::WrongPassword`] for an encrypted
-    /// archive. Returns [`Error::NotSaved`] if the new archive is not intact. Returns
+    /// archive. Returns [`Error::NotAdded`] if the archive cannot contain a new item. Returns [`Error::NotSaved`] if the new archive is not intact. Returns
     /// [`Error::NotReplaced`] if the volume has no trash for the old archive, and
     /// [`Error::TrashFailed`] if the archive cannot move to it. Returns other errors if a file is not readable. The old archive stays after each error.
-    pub fn save(&self, options: &EditOptions, control: &Control) -> Result<(), Error> {
+    pub fn save(&self, options: &EditOptions, control: &Control) -> Result<Saved, Error> {
         control.check()?;
         let volumes = self.archive.volumes();
         volumes.check_unchanged()?;
@@ -349,7 +376,10 @@ impl Changes {
             .map_err(Error::file(volumes.first()))?;
         let create_options = self.create_options(options, control)?;
         let plan = Plan::new(self)?;
-        let mut sources = self.sources(&create_options, &path, control)?;
+        let Sources {
+            items: mut sources,
+            left_out,
+        } = self.sources(&create_options, &path, control)?;
         if plan.is_empty() && sources.is_empty() {
             return Err(Error::NothingRemains);
         }
@@ -405,7 +435,7 @@ impl Changes {
         moves.rename(&new, &path).map_err(Error::file(&path))?;
         moves.trash_replaced(options.trash.as_ref(), &options.may_delete)?;
         moves.finish();
-        Ok(())
+        Ok(Saved { left_out })
     }
 
     /// Returns the options for the new files. The function also checks the password.
@@ -456,13 +486,14 @@ impl Changes {
         }
     }
 
-    /// Finds the new files with their paths in the archive.
+    /// Finds the new files with their paths in the archive. The user knows the names of the
+    /// new items, so the archive must contain them.
     fn sources(
         &self,
         options: &CreateOptions,
         path: &Path,
         control: &Control,
-    ) -> Result<Vec<Source>, Error> {
+    ) -> Result<Sources, Error> {
         let additions = self.additions.iter().rev();
         let items = additions.map(|addition| FoundItem {
             path: addition.path.clone(),
@@ -471,9 +502,15 @@ impl Changes {
                 Some(folder) => format!("{}/{}", self.path(folder), addition.name),
                 None => addition.name.clone(),
             },
+            is_required: true,
         });
-        let sources = Sources::collect(items.collect(), options, &[path.to_owned()], control)?;
-        Ok(sources.items)
+        Sources::collect(
+            items.collect(),
+            options,
+            &[path.to_owned()],
+            Unreadable::StaysOutside,
+            control,
+        )
     }
 
     /// Returns the path of an item after the changes.

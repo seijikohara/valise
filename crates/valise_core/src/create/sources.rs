@@ -3,7 +3,9 @@
 use std::{
     borrow::Cow,
     collections::HashSet,
-    fs::{self, Metadata},
+    fmt,
+    fs::{self, File, Metadata},
+    io,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
 };
@@ -75,16 +77,55 @@ impl Source {
     }
 }
 
+/// An item on the disk that stays outside of an archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOutItem {
+    /// The path on the disk. The content of a folder that stays outside has no own item.
+    pub path: PathBuf,
+    /// The path that the item would have in the archive.
+    pub name: String,
+    /// The reason that the user sees.
+    pub reason: LeftOutReason,
+}
+
+/// Explains why a [`LeftOutItem`] stays outside. The text completes the sentence "The item
+/// stays outside, because …".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LeftOutReason {
+    /// A pattern in the options excludes the name.
+    Excluded,
+    /// The user has no permission to read the item.
+    NoPermission,
+    /// The item is a socket, a pipe, or a device.
+    Special,
+}
+
+impl fmt::Display for LeftOutReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Excluded => "the settings exclude the name",
+            Self::NoPermission => "you have no permission to read the item",
+            Self::Special => "an archive cannot contain a socket, a pipe, or a device",
+        })
+    }
+}
+
+/// What happens to an item without the permission to read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreadable {
+    /// The operation ends with an error.
+    Fails,
+    /// The item stays outside.
+    StaysOutside,
+}
+
 /// The items for a new archive.
 #[derive(Debug, Default)]
 pub struct Sources {
     /// A folder always stands before its content. The names in a folder have a
     /// fixed order.
     pub items: Vec<Source>,
-    /// The items that a pattern excludes.
-    pub excluded: usize,
-    /// The items that an archive cannot contain, such as sockets.
-    pub skipped: Vec<PathBuf>,
+    pub left_out: Vec<LeftOutItem>,
 }
 
 impl Sources {
@@ -97,14 +138,16 @@ impl Sources {
         control: &Control,
     ) -> Result<Self, Error> {
         let items = top_items(paths, options.converts_names);
-        Self::collect(items, options, outputs, control)
+        Self::collect(items, options, outputs, Unreadable::Fails, control)
     }
 
-    /// Finds the items in `rest` and their content. See [`Self::find`].
+    /// Finds the items in `rest` and their content. See [`Self::find`]. The function returns
+    /// [`Error::NotAdded`] if a required item stays outside.
     pub fn collect(
         mut rest: Vec<FoundItem>,
         options: &CreateOptions,
         outputs: &[PathBuf],
+        unreadable: Unreadable,
         control: &Control,
     ) -> Result<Self, Error> {
         let outputs: HashSet<(u64, u64)> = outputs
@@ -117,39 +160,53 @@ impl Sources {
             path,
             original,
             name,
+            is_required,
         }) = rest.pop()
         {
             control.check()?;
             let mut patterns = options.exclusions.iter();
-            if patterns.any(|pattern| matches_pattern(pattern, &original)) {
-                sources.excluded += 1;
+            if !is_required && patterns.any(|pattern| matches_pattern(pattern, &original)) {
+                sources.left_out.push(LeftOutItem {
+                    path,
+                    name,
+                    reason: LeftOutReason::Excluded,
+                });
                 continue;
             }
-            let metadata = path.symlink_metadata().map_err(Error::file(&path))?;
+            let content = Content::read(&path, unreadable);
+            let reason = match &content {
+                Ok((_, Content::Special)) => Some(LeftOutReason::Special),
+                Err(error)
+                    if unreadable == Unreadable::StaysOutside
+                        && error.kind() == io::ErrorKind::PermissionDenied =>
+                {
+                    Some(LeftOutReason::NoPermission)
+                }
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                if is_required {
+                    return Err(Error::NotAdded { path, reason });
+                }
+                sources.left_out.push(LeftOutItem { path, name, reason });
+                continue;
+            }
+            let (metadata, content) = content.map_err(Error::file(&path))?;
             if outputs.contains(&identity(&metadata)) {
                 return Err(Error::ReplacesSource(path));
             }
-            let file_type = metadata.file_type();
-            let kind = if file_type.is_dir() {
-                let mut children = fs::read_dir(&path)
-                    .map_err(Error::file(&path))?
-                    .map(|item| item.map(|item| item.path()))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(Error::file(&path))?;
-                children.sort_unstable();
-                let children = name_items(children, Some(&name), options.converts_names);
-                rest.extend(children.into_iter().rev());
-                SourceKind::Folder
-            } else if file_type.is_symlink() {
-                let target = fs::read_link(&path).map_err(Error::file(&path))?;
-                SourceKind::Symlink(convert(target.to_string_lossy(), options.converts_names))
-            } else if file_type.is_file() {
-                SourceKind::File {
-                    size: metadata.len(),
+            let kind = match content {
+                Content::Folder(children) => {
+                    let children = name_items(children, Some(&name), options.converts_names);
+                    rest.extend(children.into_iter().rev());
+                    SourceKind::Folder
                 }
-            } else {
-                sources.skipped.push(path);
-                continue;
+                Content::Symlink(target) => {
+                    SourceKind::Symlink(convert(target.to_string_lossy(), options.converts_names))
+                }
+                Content::File | Content::Special => SourceKind::File {
+                    size: metadata.len(),
+                },
             };
             let (modified, mode) = attributes(&metadata, options.is_reproducible);
             sources.items.push(Source {
@@ -161,6 +218,13 @@ impl Sources {
             });
         }
         Ok(sources)
+    }
+
+    /// Returns the items that an archive cannot contain.
+    pub fn special(&self) -> Vec<PathBuf> {
+        let items = self.left_out.iter();
+        let items = items.filter(|item| item.reason == LeftOutReason::Special);
+        items.map(|item| item.path.clone()).collect()
     }
 
     /// Returns the size of all data in bytes.
@@ -175,6 +239,42 @@ impl Sources {
     }
 }
 
+/// The content of an item on the disk.
+enum Content {
+    File,
+    /// The sorted paths of the items in a folder.
+    Folder(Vec<PathBuf>),
+    /// The target of a symbolic link.
+    Symlink(PathBuf),
+    /// A socket, a pipe, or a device.
+    Special,
+}
+
+impl Content {
+    /// Reads the attributes and the type of an item. A file must be readable if an unreadable
+    /// one stays outside, because the later reader of the file ends the operation.
+    fn read(path: &Path, unreadable: Unreadable) -> io::Result<(Metadata, Self)> {
+        let metadata = path.symlink_metadata()?;
+        let file_type = metadata.file_type();
+        let content = if file_type.is_dir() {
+            let children = fs::read_dir(path)?.map(|item| item.map(|item| item.path()));
+            let mut children = children.collect::<io::Result<Vec<_>>>()?;
+            children.sort_unstable();
+            Self::Folder(children)
+        } else if file_type.is_symlink() {
+            Self::Symlink(fs::read_link(path)?)
+        } else if file_type.is_file() {
+            if unreadable == Unreadable::StaysOutside {
+                File::open(path)?;
+            }
+            Self::File
+        } else {
+            Self::Special
+        };
+        Ok((metadata, content))
+    }
+}
+
 /// An item on the disk with its name in the archive.
 #[derive(Debug, PartialEq, Eq)]
 pub struct FoundItem {
@@ -183,6 +283,8 @@ pub struct FoundItem {
     pub original: String,
     /// The path in the archive.
     pub name: String,
+    /// Whether the operation must not leave the item out. The exclusions do not concern it.
+    pub is_required: bool,
 }
 
 /// Returns the selected items without duplicates.
@@ -216,6 +318,7 @@ fn name_items(paths: Vec<PathBuf>, folder: Option<&str>, converts_names: bool) -
                 path,
                 original,
                 name,
+                is_required: false,
             })
         })
         .collect()

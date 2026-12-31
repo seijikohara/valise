@@ -21,7 +21,7 @@ use gpui_kit::{
         v_flex,
     },
 };
-use valise_core::{Archive, Changes, EditOptions, EntryId, Error, ExistingItem, Progress};
+use valise_core::{Archive, Changes, EditOptions, EntryId, Error, ExistingItem, Progress, Saved};
 
 use super::{ArchiveView, Kept, State};
 use crate::{
@@ -366,13 +366,13 @@ impl ArchiveView {
 
     fn end_saving(
         &mut self,
-        result: Result<(), Error>,
+        result: Result<Saved, Error>,
         may_delete: Vec<ExistingItem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok(()) => {
+            Ok(_) => {
                 let count = self.edit.count();
                 self.show_saved(window, cx);
                 let notice = Notification::new()

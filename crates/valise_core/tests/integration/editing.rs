@@ -15,7 +15,7 @@ use std::{
 use tempfile::TempDir;
 use valise_core::{
     AccessLists, Archive, Changes, Control, CreateFormat, CreateOptions, EditOptions, EntryKind,
-    Error, OpenOptions, Trash, TrashError, create,
+    Error, LeftOutItem, LeftOutReason, OpenOptions, Saved, Trash, TrashError, create,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -75,7 +75,7 @@ fn changes(archive: &Archive) -> Changes {
     Changes::new(archive.clone()).unwrap()
 }
 
-fn save(changes: &Changes, options: &EditOptions) -> Result<(), Error> {
+fn save(changes: &Changes, options: &EditOptions) -> Result<Saved, Error> {
     changes.save(options, &Control::default())
 }
 
@@ -557,6 +557,103 @@ fn a_new_item_replaces_another_one_or_gets_a_number() {
     let archive = open(&path);
     assert_eq!(read(&archive, "docs/A.txt"), b"new");
     assert!(!paths(&archive).contains(&"docs/a.txt".to_owned()));
+}
+
+#[test]
+fn the_exclusions_concern_only_the_content_of_an_added_folder() {
+    let folder = folder();
+    let root = folder.path();
+    write(&root.join("old/target/old.txt"), "old");
+    write(&root.join("old/a.txt"), "first");
+    write(&root.join("target/new.txt"), "new");
+    write(&root.join("target/target/x"), "x");
+    write(&root.join("target/.DS_Store"), "x");
+    write(&root.join("._notes"), "notes");
+    run(root, "mkfifo", &["target/pipe"]);
+    write(&root.join("target/secret"), "x");
+    write(&root.join("target/closed/x"), "x");
+    let close = |mode: u32| {
+        for name in ["target/secret", "target/closed"] {
+            fs::set_permissions(root.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    for format in [
+        CreateFormat::Zip,
+        CreateFormat::SevenZip,
+        CreateFormat::TarGz,
+    ] {
+        let path = root.join(format!("a.{}", format.extension()));
+        let create_options = CreateOptions {
+            format,
+            exclusions: Vec::new(),
+            ..CreateOptions::default()
+        };
+        let items = [root.join("old/target"), root.join("old/a.txt")];
+        create(&items, &path, &create_options, &Control::default()).unwrap();
+        let archive = open(&path);
+        let mut changes = changes(&archive);
+        changes.add(&[root.join("target"), root.join("._notes")], None, true);
+        let options = EditOptions {
+            exclusions: ["target", ".DS_Store", "._*"].map(str::to_owned).to_vec(),
+            ..options(root)
+        };
+        close(0);
+        let left_out = changes.left_out(&options, &Control::default()).unwrap();
+        let saved = save(&changes, &options);
+        close(0o700);
+        let saved = saved.unwrap_or_else(|error| panic!("{format:?}: {error}"));
+        assert_eq!(saved.left_out, left_out);
+        let expected = [
+            ("target/.DS_Store", LeftOutReason::Excluded),
+            ("target/closed", LeftOutReason::NoPermission),
+            ("target/pipe", LeftOutReason::Special),
+            ("target/secret", LeftOutReason::NoPermission),
+            ("target/target", LeftOutReason::Excluded),
+        ];
+        let expected = expected.map(|(name, reason)| LeftOutItem {
+            path: root.join(name),
+            name: name.to_owned(),
+            reason,
+        });
+        assert_eq!(left_out, expected, "{format:?}");
+        let expected = ["._notes", "a.txt", "target", "target/new.txt"];
+        assert_eq!(paths(&open(&path)), expected, "{format:?}");
+    }
+}
+
+#[test]
+fn a_selected_item_that_does_not_fit_prevents_the_change() {
+    let (folder, path) = sample("a.zip");
+    let root = folder.path();
+    let before = fs::read(&path).unwrap();
+    run(root, "mkfifo", &["tool"]);
+    write(&root.join("new/tool"), "x");
+    write(&root.join("other/tool/x"), "x");
+    let archive = open(&path);
+    for (item, mode, reason) in [
+        ("tool", 0o600, LeftOutReason::Special),
+        ("new/tool", 0, LeftOutReason::NoPermission),
+        ("other/tool", 0, LeftOutReason::NoPermission),
+    ] {
+        let item = root.join(item);
+        fs::set_permissions(&item, fs::Permissions::from_mode(mode)).unwrap();
+        let mut changes = changes(&archive);
+        changes.add(
+            std::slice::from_ref(&item),
+            Some(find(&archive, "docs")),
+            true,
+        );
+        // The error comes before the first progress.
+        let control = Control::new(|_| panic!("the work starts"));
+        let error = changes.save(&options(root), &control).unwrap_err();
+        fs::set_permissions(&item, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            matches!(&error, Error::NotAdded { path, reason: found }
+                if *path == item && *found == reason),
+            "{error}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
 }
 
 #[test]

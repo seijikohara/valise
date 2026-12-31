@@ -18,7 +18,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) use self::sources::{FoundItem, Source, SourceKind, Sources};
+pub(crate) use self::sources::{FoundItem, Source, SourceKind, Sources, Unreadable};
+pub use self::sources::{LeftOutItem, LeftOutReason};
 pub use self::windows::{NameIssue, NameProblem};
 use self::{
     ahead::ReadAhead,
@@ -233,13 +234,14 @@ pub fn survey(
 ) -> Result<Survey, Error> {
     let sources = Sources::find(paths, options, &[], control)?;
     let files = sources.files();
+    let skipped = sources.special();
     Ok(Survey {
         files,
         folders: sources.items.len() - files,
         bytes: sources.bytes(),
         issues: name_issues(sources.items.iter().map(|item| item.name.as_str())),
-        excluded: sources.excluded,
-        skipped: sources.skipped,
+        excluded: sources.left_out.len() - skipped.len(),
+        skipped,
     })
 }
 
@@ -269,9 +271,9 @@ pub fn create(
     {
         return Err(Error::AlreadyExists(path.clone()));
     }
-    let Sources {
-        mut items, skipped, ..
-    } = Sources::find(paths, options, &existing, control)?;
+    let sources = Sources::find(paths, options, &existing, control)?;
+    let skipped = sources.special();
+    let mut items = sources.items;
     if items.is_empty() {
         return Err(Error::NothingToCompress);
     }

@@ -20,7 +20,8 @@
 //! 7. [`survey`] shows the size and the unsuitable names of a new archive, and
 //!    [`create()`] writes it. The [`Trash`] in the options receives a replaced archive.
 //! 8. [`Changes`] collect the additions, the new names, and the removals for an archive.
-//!    [`Changes::save`] writes them. [`Archive::check_changeable`] tells the reason if the
+//!    [`Changes::save`] writes them. [`Changes::left_out`] lists the content of the added
+//!    folders that stays outside. [`Archive::check_changeable`] tells the reason if the
 //!    archive cannot change.
 //! 9. [`recover`] cleans up after a crash. Pass the same folder in the options of all
 //!    operations.
@@ -61,10 +62,10 @@ mod volumes;
 pub use archive::{Archive, DamagedItem, OpenOptions, Preview, Verification};
 pub use control::{Control, Progress};
 pub use create::{
-    CreateFormat, CreateOptions, Creation, DEVELOPER_EXCLUSIONS, Level, MAC_EXCLUSIONS, NameIssue,
-    NameProblem, Survey, create, survey,
+    CreateFormat, CreateOptions, Creation, DEVELOPER_EXCLUSIONS, LeftOutItem, LeftOutReason, Level,
+    MAC_EXCLUSIONS, NameIssue, NameProblem, Survey, create, survey,
 };
-pub use edit::{Addition, Changes, EditOptions};
+pub use edit::{Addition, Changes, EditOptions, Saved};
 pub use encoding::{NameEncoding, decode_text, detect_encoding};
 pub use error::Error;
 pub use extract::{
