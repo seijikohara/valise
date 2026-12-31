@@ -1,17 +1,21 @@
 //! Changes the content of archives, and reads the results.
 
 use std::{
-    fs,
+    fs::{self, FileTimes},
     io::Write as _,
-    os::unix::fs::{PermissionsExt as _, symlink},
+    os::{
+        macos::fs::FileTimesExt as _,
+        unix::fs::{PermissionsExt as _, symlink},
+    },
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
 };
 
 use tempfile::TempDir;
 use valise_core::{
-    Archive, Changes, Control, CreateFormat, CreateOptions, EditOptions, EntryKind, Error,
-    OpenOptions, Trash, create,
+    AccessLists, Archive, Changes, Control, CreateFormat, CreateOptions, EditOptions, EntryKind,
+    Error, OpenOptions, Trash, create,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -771,6 +775,31 @@ fn a_read_only_archive_keeps_its_attributes() {
             assert_eq!(text.trim(), value, "{name}");
         }
     }
+}
+
+#[test]
+fn a_changed_archive_keeps_its_creation_date_and_its_access_list() {
+    let (folder, path) = sample("a.zip");
+    let created = SystemTime::UNIX_EPOCH + Duration::from_secs(MODIFIED.into());
+    let times = FileTimes::new().set_created(created);
+    fs::File::open(&path).unwrap().set_times(times).unwrap();
+    let list = "everyone deny writeextattr";
+    run(folder.path(), "chmod", &["+a", list, "a.zip"]);
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    changes.remove(find(&archive, "docs/tool"));
+    let options = EditOptions {
+        access_lists: Some(AccessLists {
+            copy: valise_macos::copy_access_list,
+        }),
+        ..options(folder.path())
+    };
+    save(&changes, &options).unwrap();
+    let metadata = path.metadata().unwrap();
+    assert_eq!(metadata.created().unwrap(), created);
+    assert!(metadata.modified().unwrap() > created + Duration::from_secs(1));
+    let text = run(folder.path(), "ls", &["-le", "a.zip"]);
+    assert!(text.contains(list), "{text}");
 }
 
 #[test]

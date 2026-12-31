@@ -2,9 +2,9 @@
 
 use std::{
     fmt,
-    fs::{self, Metadata},
+    fs::{self, File, FileTimes, Metadata},
     io,
-    os::unix::fs::MetadataExt as _,
+    os::{macos::fs::FileTimesExt as _, unix::fs::MetadataExt as _},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -82,9 +82,9 @@ impl<'a> Moves<'a> {
         Ok(())
     }
 
-    /// Moves an existing item into the hidden folder. All items must come from the
-    /// same folder, so their names are different.
-    pub fn put_aside(&mut self, path: &Path) -> io::Result<()> {
+    /// Moves an existing item into the hidden folder, and returns its new path. All items
+    /// must come from the same folder, so their names are different.
+    pub fn put_aside(&mut self, path: &Path) -> io::Result<PathBuf> {
         if self.replaced.is_empty() {
             self.staging.save_record();
         }
@@ -95,7 +95,7 @@ impl<'a> Moves<'a> {
         let place = folder.join(path.file_name().unwrap_or_default());
         self.rename(&path, &place)?;
         self.replaced.push(self.moves.len() - 1);
-        Ok(())
+        Ok(place)
     }
 
     /// Moves the items from [`Self::put_aside`] to the trash. One call moves all of
@@ -146,11 +146,13 @@ impl Drop for Moves<'_> {
     }
 }
 
-/// Gives a file the extended attributes and the permissions of another one. The attributes
-/// contain the Finder tags, and also the note that the file comes from the internet.
+/// Gives a file the extended attributes, the creation date, and the permissions of another
+/// one. The attributes contain the Finder tags, and also the note that the file comes from
+/// the internet.
 pub fn copy_attributes(from: &Path, to: &Path) -> Result<(), Error> {
     let metadata = from.metadata().map_err(Error::file(from))?;
     copy_extended_attributes(from, to)?;
+    copy_creation_date(&metadata, to);
     // A file without the permission to write accepts no attributes, so this step is the last.
     fs::set_permissions(to, metadata.permissions()).map_err(Error::file(to))
 }
@@ -177,6 +179,17 @@ fn copy_extended_attributes(from: &Path, to: &Path) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+fn copy_creation_date(metadata: &Metadata, to: &Path) {
+    // Some volumes have no creation dates.
+    let Ok(created) = metadata.created() else {
+        return;
+    };
+    let times = FileTimes::new().set_created(created);
+    if let Err(error) = File::open(to).and_then(|file| file.set_times(times)) {
+        log::info!("cannot copy the creation date: {error}");
+    }
 }
 
 /// Calls `read` with a larger buffer until the whole value fits.

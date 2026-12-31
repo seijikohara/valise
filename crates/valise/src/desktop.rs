@@ -12,7 +12,7 @@ use std::{
 };
 
 use gpui_kit::{App, Global, Window};
-use valise_core::{MacMetadata, Trash};
+use valise_core::{AccessLists, MacMetadata, Trash};
 use valise_macos::PromisedFile;
 
 /// The function that gets the result of an operation. The call can come from another
@@ -33,6 +33,12 @@ pub const MAC_METADATA: MacMetadata = MacMetadata {
     pack: valise_macos::pack_metadata,
     unpack_attributes: valise_macos::unpack_attributes,
     unpack_access_list: valise_macos::unpack_access_list,
+};
+
+/// The function that keeps the access control list of a changed archive. It changes only the
+/// new file, so the tests use it too.
+pub const ACCESS_LISTS: AccessLists = AccessLists {
+    copy: valise_macos::copy_access_list,
 };
 
 /// The functions of macOS outside the windows of the app.

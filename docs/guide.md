@@ -291,6 +291,7 @@ The menu **Archive** and the menu of an item, which opens with <kbd>Control</kbd
 - **Error or stop:** If an error occurs, or if you click **Stop**, the old archive stays, and the window keeps your changes.
 - **Volume without a Trash:** Valise asks before it deletes the old archive permanently.
 - **Free space:** The disk needs space for both archives.
+- **Attributes of the archive file:** The new file gets the Finder tags, the permissions, the access control list, and the creation date of the old archive.
 
 | Format | Data of the other items |
 | --- | --- |

@@ -62,6 +62,32 @@ impl PartialEq for MacMetadata {
 
 impl Eq for MacMetadata {}
 
+/// The function of macOS for the access control list of a changed archive. This crate calls
+/// no function of macOS, so the caller passes it.
+#[derive(Clone, Copy)]
+pub struct AccessLists {
+    /// Gives a file the access control list of another one. A file without a list is no
+    /// error.
+    pub copy: fn(from: &Path, to: &Path) -> io::Result<()>,
+}
+
+impl fmt::Debug for AccessLists {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AccessLists")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Two values are equal if they contain the same function.
+impl PartialEq for AccessLists {
+    fn eq(&self, other: &Self) -> bool {
+        self.copy as usize == other.copy as usize
+    }
+}
+
+impl Eq for AccessLists {}
+
 /// Adds the metadata of files and folders to the items of a new archive. `folder` is a new
 /// folder for the files with the metadata.
 pub fn add_sources(

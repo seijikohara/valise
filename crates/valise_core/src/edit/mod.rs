@@ -20,8 +20,8 @@ use unicode_normalization::UnicodeNormalization as _;
 
 use self::plan::{Plan, describe};
 use crate::{
-    Archive, Control, CreateFormat, CreateOptions, EntryId, EntryKind, Error, Level, MacMetadata,
-    OpenOptions, Progress, Trash,
+    AccessLists, Archive, Control, CreateFormat, CreateOptions, EntryId, EntryKind, Error, Level,
+    MacMetadata, OpenOptions, Progress, Trash,
     archive::BUFFER_SIZE,
     control::Meter,
     create::{FoundItem, Job, METADATA_FOLDER, Source, Sources, measure},
@@ -72,6 +72,9 @@ pub struct EditOptions {
     pub exclusions: Vec<String>,
     /// The functions that keep the metadata of new files. `None` adds them without it.
     pub mac_metadata: Option<MacMetadata>,
+    /// The function that keeps the access control list of the archive itself. `None` drops
+    /// the list.
+    pub access_lists: Option<AccessLists>,
     /// The trash for the old archive. An error of the trash, or no trash at all, ends the
     /// operation, and the old archive stays.
     pub trash: Option<Trash>,
@@ -394,7 +397,11 @@ impl Changes {
         volumes.check_unchanged()?;
         control.check()?;
         let mut moves = Moves::new(&mut staging);
-        moves.put_aside(&path).map_err(Error::file(&path))?;
+        let old = moves.put_aside(&path).map_err(Error::file(&path))?;
+        // The list can forbid a move. The move of the old archive proves the opposite.
+        if let Some(lists) = options.access_lists {
+            (lists.copy)(&old, &new).map_err(Error::file(&path))?;
+        }
         moves.rename(&new, &path).map_err(Error::file(&path))?;
         moves.trash_replaced(options.trash.as_ref(), &options.may_delete)?;
         moves.finish();

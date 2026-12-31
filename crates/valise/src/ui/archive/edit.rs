@@ -339,6 +339,7 @@ impl ArchiveView {
             exclusions: exclusions(settings.omits_mac_files, settings.omits_developer_files),
             // New files are like the files of the archive.
             mac_metadata: has_metadata(changes.archive()).then_some(desktop::MAC_METADATA),
+            access_lists: Some(desktop::ACCESS_LISTS),
             trash: Some(desktop.trash()),
             may_delete: may_delete.clone(),
             recovery_folder: desktop.recovery_folder(),

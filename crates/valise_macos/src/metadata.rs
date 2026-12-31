@@ -81,6 +81,24 @@ pub fn unpack_access_list(source: &Path, item: &Path) -> io::Result<()> {
     list.set(item)
 }
 
+/// Gives a file or a folder the access control list of another one. An item without a list
+/// changes nothing.
+///
+/// # Errors
+///
+/// Returns the error of macOS.
+pub fn copy_access_list(from: &Path, to: &Path) -> io::Result<()> {
+    match AccessList::of(from) {
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound && from.symlink_metadata().is_ok() =>
+        {
+            Ok(())
+        }
+        Err(error) if is_unsupported(&error) => Ok(()),
+        list => list?.set(to),
+    }
+}
+
 /// An access control list from the header `sys/acl.h`.
 struct AccessList(*mut c_void);
 
@@ -307,6 +325,21 @@ mod tests {
         // No other item remains.
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 4);
         assert_eq!(fs::read(path("other file")).unwrap(), b"text");
+    }
+
+    #[test]
+    fn an_access_list_moves_to_another_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let (from, to) = (folder.path().join("a"), folder.path().join("b"));
+        for item in [&from, &to] {
+            fs::write(item, "text").unwrap();
+        }
+        copy_access_list(&from, &to).unwrap();
+        assert!(!run("ls", &["-le"], &to).contains("deny"));
+        run("chmod", &["+a", "everyone deny writeextattr"], &from);
+        copy_access_list(&from, &to).unwrap();
+        assert!(run("ls", &["-le"], &to).contains("deny writeextattr"));
+        assert!(copy_access_list(&folder.path().join("missing"), &to).is_err());
     }
 
     #[test]

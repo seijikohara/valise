@@ -18,6 +18,6 @@ pub use drag::{PromisedFile, Reply, drag_files};
 pub use file_types::{app_name, apps_for, own_app, set_default_app};
 pub use files::{file_from_url, move_to_trash, preferred_language, reveal_in_finder};
 pub use instance::show_earlier_instance;
-pub use metadata::{pack_metadata, unpack_access_list, unpack_attributes};
+pub use metadata::{copy_access_list, pack_metadata, unpack_access_list, unpack_attributes};
 pub use services::{Service, provide_services};
 pub use termination::ask_before_quit;
