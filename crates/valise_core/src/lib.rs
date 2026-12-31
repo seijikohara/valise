@@ -16,7 +16,7 @@
 //!    another app, extract the items into a temporary folder. After
 //!    [`Error::SuspiciousSize`] or [`Error::NotReplaced`], ask the user and set the
 //!    option.
-//! 6. [`Archive::verify`] finds damaged items.
+//! 6. [`Archive::verify`] finds damaged items, and items with an unsupported method.
 //! 7. [`survey`] shows the size and the unsuitable names of a new archive, and
 //!    [`create()`] writes it. The [`Trash`] in the options receives a replaced archive.
 //! 8. [`Changes`] collect the additions, the new names, and the removals for an archive.

@@ -257,7 +257,7 @@ Valise cannot open RAR archives with a password, and ZIP archives with the stron
 A test reads each file of the archive, and compares it with its checksum if the format has one. It writes nothing.
 
 1. Open the archive.
-2. Press <kbd>⌘T</kbd>. Valise shows **The archive has no errors**, or a list of the damaged files.
+2. Press <kbd>⌘T</kbd>. Valise shows **The archive has no errors**, a list of the damaged files, or a list of the files with an unsupported compression.
 
 You cannot repair a damaged file. Get a new copy of the archive.
 In a ZIP archive, you can still select and extract the undamaged files.
@@ -289,12 +289,13 @@ The menu **Archive** and the menu of an item, which opens with <kbd>Control</kbd
 ### How Valise saves the changes
 
 1. Valise writes a separate file in a hidden folder next to the archive.
-2. Valise reads the whole file, and compares its list of items with the expected list.
+2. Valise compares the list of items with the expected list. It compares the copied data with the old archive, and tests all other data.
 3. The old archive moves to the Trash, and the file takes its place.
 
 - **Error or stop:** If an error occurs, or if you click **Stop**, the old archive stays, and the window keeps your changes.
 - **Volume without a Trash:** Valise asks before it deletes the old archive permanently.
 - **Free space:** The disk needs space for both archives.
+- **Unreadable items:** In a ZIP or 7z archive, an item that is damaged or has an unsupported compression stays as it is. You can change the other items.
 - **Attributes of the archive file:** The new file gets the Finder tags, the permissions, the access control list, and the creation date of the old archive.
 
 | Format | Data of the other items |

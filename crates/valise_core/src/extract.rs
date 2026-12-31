@@ -752,7 +752,7 @@ impl<'a> StagingWriter<'a> {
         loop {
             let count = match data(buffer) {
                 Ok(count) => count,
-                Err(error @ Error::Damaged { .. }) => {
+                Err(error @ (Error::Damaged { .. } | Error::Unsupported(_))) => {
                     log::warn!("cannot read the metadata of an item: {error}");
                     is_damaged = true;
                     break;

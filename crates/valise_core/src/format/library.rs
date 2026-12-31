@@ -353,6 +353,27 @@ pub(crate) fn copy_tar(
     Ok(())
 }
 
+/// Calls `each` with the data of a tar archive without its compression.
+pub(crate) fn read_tar(
+    volumes: &Volumes,
+    control: &Control,
+    each: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut source: Box<dyn Read> = match decompress(volumes, volumes.reader(control), control)? {
+        Source::File { reader, .. } => Box::new(reader),
+        Source::Decompressed(stream) => stream,
+    };
+    let mut buffer = vec![0; BUFFER_SIZE];
+    loop {
+        let count = read_fully(&mut source, &mut buffer)
+            .map_err(|error| volumes.read_error(control, error))?;
+        if count == 0 {
+            return Ok(());
+        }
+        each(&buffer[..count])?;
+    }
+}
+
 /// Shortens the name from libarchive, such as "ZIP 2.0 (deflation)".
 fn format_label(name: &str) -> String {
     /// Parts of the names, and their labels. The first match counts.

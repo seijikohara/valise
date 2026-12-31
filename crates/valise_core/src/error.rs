@@ -159,11 +159,11 @@ pub enum Error {
         "Valise did not change the archive. {}",
         .item.as_ref().map_or_else(
             || format!("The changed copy is not correct: {reason} Try again"),
-            |item| format!("“{item}” is damaged: {reason} Remove the item, and save again"),
+            |item| format!("The copy of “{item}” is not correct: {reason} Try again"),
         )
     )]
     NotSaved {
-        /// The path of a damaged item in the archive. `None` means the archive itself.
+        /// The path of the wrong item in the archive. `None` means the archive itself.
         item: Option<String>,
         /// The explanation of the decoder as a sentence.
         reason: String,

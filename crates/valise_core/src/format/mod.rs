@@ -260,7 +260,7 @@ pub(crate) fn error_reason(error: &Error) -> String {
 }
 
 /// Reads until the buffer is full or the data ends.
-fn read_fully(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn read_fully(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
     let mut count = 0;
     while count < buffer.len() {
         match reader.read(&mut buffer[count..]) {

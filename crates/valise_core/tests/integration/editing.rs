@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, FileTimes},
-    io::{Cursor, Write as _},
+    io::{Cursor, Read as _, Write as _},
     os::{
         macos::fs::FileTimesExt as _,
         unix::fs::{PermissionsExt as _, symlink},
@@ -12,6 +12,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
 use tempfile::TempDir;
 use valise_core::{
     AccessLists, Archive, Changes, Control, CreateFormat, CreateOptions, EditOptions, EntryKind,
@@ -924,7 +925,7 @@ fn a_failure_keeps_the_old_archive() {
 }
 
 #[test]
-fn a_damaged_item_prevents_the_change_until_its_removal() {
+fn a_damaged_item_stays_as_it_is() {
     let folder = folder();
     let path = folder.path().join("a.zip");
     let mut data = zip(&[("a", b"first"), ("b", b"second")]);
@@ -933,15 +934,131 @@ fn a_damaged_item_prevents_the_change_until_its_removal() {
     let archive = open(&path);
     let mut changes = changes(&archive);
     changes.rename(find(&archive, "b"), "c").unwrap();
-    let error = save(&changes, &options(folder.path())).unwrap_err();
-    assert!(
-        matches!(&error, Error::NotSaved { item: Some(item), .. } if item == "a"),
-        "{error}"
-    );
-    assert_eq!(fs::read(&path).unwrap(), data);
-    changes.remove(find(&archive, "a"));
     save(&changes, &options(folder.path())).unwrap();
-    assert_eq!(read(&open(&path), "c"), b"second");
+    let archive = open(&path);
+    assert_eq!(read(&archive, "c"), b"second");
+    let error = read_with(&archive, "a", None).unwrap_err();
+    assert!(matches!(error, Error::Damaged { .. }), "{error}");
+    let result = archive.verify(None, &Control::default()).unwrap();
+    assert_eq!(result.damaged.len(), 1);
+    assert!(result.unsupported.is_empty());
+}
+
+#[test]
+fn an_unsupported_method_does_not_prevent_the_other_changes() {
+    for format in [CreateFormat::Zip, CreateFormat::SevenZip] {
+        let folder = folder();
+        let root = folder.path();
+        let path = root.join(format!("a.{}", format.extension()));
+        write(&root.join("new"), "new");
+        let data = match format {
+            CreateFormat::Zip => unsupported_zip(),
+            _ => unsupported_7z(),
+        };
+        write(&path, &data);
+        let archive = open(&path);
+        let result = archive.verify(None, &Control::default()).unwrap();
+        assert!(!result.is_intact(), "{format:?}");
+        assert_eq!((result.intact, result.damaged.len()), (1, 0), "{result:?}");
+        let unsupported: Vec<_> = result.unsupported.iter().map(|item| &item.path).collect();
+        assert_eq!(unsupported, ["a", "b"], "{format:?}");
+
+        let mut changes = changes(&archive);
+        changes.rename(find(&archive, "a"), "x").unwrap();
+        changes.rename(find(&archive, "c"), "y").unwrap();
+        changes.add(&[root.join("new")], None, false);
+        save(&changes, &options(root)).unwrap_or_else(|error| panic!("{format:?}: {error}"));
+        let archive = open(&path);
+        assert_eq!(paths(&archive), ["b", "new", "x", "y"], "{format:?}");
+        assert_eq!(read(&archive, "new"), b"new");
+        assert_eq!(read(&archive, "y"), b"third");
+        let error = read_with(&archive, "b", None).unwrap_err();
+        assert!(matches!(error, Error::Unsupported(_)), "{error}");
+    }
+}
+
+/// The flags of a ZIP entry that describe the parameters of its method.
+const METHOD_FLAGS: u8 = 0b110;
+
+/// Creates a ZIP archive with two files whose method no program supports.
+fn unsupported_zip() -> Vec<u8> {
+    let mut data = zip(&[("a", b"first"), ("b", b"second"), ("c", b"third")]);
+    for start in 0..data.len() - 60 {
+        // The positions of the flags and the name in both headers.
+        let (flags, name) = match &data[start..start + 4] {
+            b"PK\x03\x04" => (6, 30),
+            b"PK\x01\x02" => (8, 46),
+            _ => continue,
+        };
+        if data[start + name] != b'c' {
+            data[start + flags] |= METHOD_FLAGS;
+            data[start + flags + 2] = 18;
+        }
+    }
+    data
+}
+
+/// Creates a 7z archive with an unsupported method for the files "a" and "b".
+fn unsupported_7z() -> Vec<u8> {
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    let entry = |name: &str| ArchiveEntry {
+        name: name.to_owned(),
+        has_stream: true,
+        ..ArchiveEntry::default()
+    };
+    let readers = Vec::from([&b"first"[..], b"second"].map(SourceReader::new));
+    writer
+        .push_archive_entries(vec![entry("a"), entry("b")], readers)
+        .unwrap();
+    writer
+        .push_archive_entry(entry("c"), Some(&b"third"[..]))
+        .unwrap();
+    let mut data = writer.finish().unwrap().into_inner();
+    // The start of the file contains the checksums of both headers.
+    let number = |data: &[u8], offset: usize| {
+        usize::try_from(u64::from_le_bytes(*data[offset..].first_chunk().unwrap())).unwrap()
+    };
+    let start = 32 + number(&data, 12);
+    // The first coder is LZMA2 with the identifier 0x21, and has one byte of parameters.
+    let coder = data[start..]
+        .windows(3)
+        .position(|part| part == [0x21, 0x21, 1]);
+    data[start + coder.unwrap() + 1] = 0x7f;
+    let header = checksum(&data[start..start + number(&data, 20)]);
+    data[28..32].copy_from_slice(&header.to_le_bytes());
+    let first = checksum(&data[12..32]);
+    data[8..12].copy_from_slice(&first.to_le_bytes());
+    data
+}
+
+fn checksum(data: &[u8]) -> u32 {
+    let mut checksum = flate2::Crc::new();
+    checksum.update(data);
+    checksum.sum()
+}
+
+#[test]
+fn a_zip_archive_keeps_the_parameters_of_the_methods() {
+    let folder = folder();
+    let path = folder.path().join("a.zip");
+    write(&path, unsupported_zip());
+    let archive = open(&path);
+    let mut changes = changes(&archive);
+    changes.rename(find(&archive, "a"), "資料").unwrap();
+    changes.remove(find(&archive, "c"));
+    save(&changes, &options(folder.path())).unwrap();
+    let data = fs::read(&path).unwrap();
+    let mut source = ZipArchive::new(Cursor::new(&data)).unwrap();
+    for (index, content) in [&b"first"[..], b"second"].into_iter().enumerate() {
+        let mut file = source.by_index_raw(index).unwrap();
+        let mut found = Vec::new();
+        file.read_to_end(&mut found).unwrap();
+        assert_eq!(found, content);
+        let flags = u16::from(METHOD_FLAGS);
+        assert_eq!(file.flags().as_u16() & flags, flags);
+        let local = usize::try_from(file.header_start()).unwrap() + 6;
+        assert_eq!(data[local] & METHOD_FLAGS, METHOD_FLAGS);
+    }
 }
 
 #[test]

@@ -61,15 +61,18 @@ pub struct Verification {
     pub intact: usize,
     /// The files with an error in the order of the archive.
     pub damaged: Vec<DamagedItem>,
+    /// The files that Valise cannot read, because it does not support their method. They can
+    /// be intact or damaged. The order is the order of the archive.
+    pub unsupported: Vec<DamagedItem>,
     /// The reason if the checksum of the whole archive is wrong, but Valise cannot
     /// tell which items are damaged.
     pub archive_damage: Option<String>,
 }
 
 impl Verification {
-    /// Returns whether the archive has no error.
+    /// Returns whether Valise read all files without an error.
     pub fn is_intact(&self) -> bool {
-        self.damaged.is_empty() && self.archive_damage.is_none()
+        self.damaged.is_empty() && self.unsupported.is_empty() && self.archive_damage.is_none()
     }
 }
 
@@ -284,11 +287,22 @@ impl Archive {
     /// Returns an error if the password is missing or wrong, or if the file is not
     /// readable. Damaged content is not an error of this function.
     pub fn verify(&self, password: Option<&str>, control: &Control) -> Result<Verification, Error> {
+        self.verify_records(|_| true, password, control)
+    }
+
+    /// Reads the data of the files whose records `is_wanted` selects. See [`Self::verify`].
+    pub(crate) fn verify_records(
+        &self,
+        is_wanted: impl Fn(usize) -> bool,
+        password: Option<&str>,
+        control: &Control,
+    ) -> Result<Verification, Error> {
         let files: HashMap<usize, EntryId> = self
             .tree
             .ids()
             .filter(|id| matches!(self.entry(*id).kind, EntryKind::File | EntryKind::Symlink))
             .filter_map(|id| Some((self.entry(id).record?, id)))
+            .filter(|(record, _)| is_wanted(*record))
             .collect();
         let (reader, mut meter) = self.start(files.values().copied(), control);
         let mut wanted = Wanted::new(files.keys().copied());
@@ -297,7 +311,7 @@ impl Archive {
             path: self.entry_path(files[&record]),
             reason,
         };
-        let mut damaged = Vec::new();
+        let (mut damaged, mut unsupported) = (Vec::new(), Vec::new());
         let mut buffer = vec![0; BUFFER_SIZE];
         let result = self.visit(
             reader,
@@ -311,7 +325,11 @@ impl Archive {
                     match read(&mut buffer) {
                         Ok(0) => break,
                         Ok(count) => meter.advance(count)?,
-                        Err(error @ (Error::Damaged { .. } | Error::Unsupported(_))) => {
+                        Err(Error::Unsupported(reason)) => {
+                            unsupported.push(damage(record, reason));
+                            return Ok(Flow::Broken);
+                        }
+                        Err(error @ Error::Damaged { .. }) => {
                             damaged.push(damage(record, error_reason(&error)));
                             return Ok(Flow::Broken);
                         }
@@ -334,13 +352,16 @@ impl Archive {
                 .iter()
                 .map(|record| damage(record, reason.to_owned())),
         );
-        damaged.sort_by_key(|item| item.entry);
+        for items in [&mut damaged, &mut unsupported] {
+            items.sort_by_key(|item| item.entry);
+        }
         meter.finish();
         Ok(Verification {
-            intact: files.len() - damaged.len(),
+            intact: files.len() - damaged.len() - unsupported.len(),
             // An error in an item is also the reason for a wrong checksum.
             archive_damage: archive_damage.filter(|_| damaged.is_empty()),
             damaged,
+            unsupported,
         })
     }
 

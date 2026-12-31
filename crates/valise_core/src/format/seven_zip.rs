@@ -169,11 +169,19 @@ impl Decoder for SevenZipDecoder {
                 Flow::Stop => return Ok(()),
                 // The rest of the block depends on the damaged data.
                 Flow::Broken => {}
-                Flow::Next => {
-                    if let Err(error) = decoded {
-                        return Err(to_error(is_proven, error));
+                Flow::Next => match decoded.map_err(|error| to_error(is_proven, error)) {
+                    Ok(_) => {}
+                    // The other blocks can have another method.
+                    Err(Error::Unsupported(reason)) => {
+                        for index in first..=last {
+                            let mut fail = |_: &mut [u8]| Err(Error::Unsupported(reason.clone()));
+                            if wanted.take(index) && each(index, &mut fail)? == Flow::Stop {
+                                return Ok(());
+                            }
+                        }
                     }
-                }
+                    Err(error) => return Err(error),
+                },
             }
         }
 

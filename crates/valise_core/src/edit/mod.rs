@@ -3,6 +3,7 @@
 //! The function writes a new file next to the archive, checks it, and replaces the archive
 //! at the end. An error leaves the archive without a change.
 
+mod compare;
 pub(crate) mod plan;
 mod seven_zip;
 mod tar;
@@ -12,13 +13,16 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     fs::File,
-    io::{self, BufWriter},
+    io::BufWriter,
     path::{Path, PathBuf},
 };
 
 use unicode_normalization::UnicodeNormalization as _;
 
-use self::plan::{Plan, describe};
+use self::{
+    compare::{Comparison, Digest},
+    plan::{Plan, describe},
+};
 use crate::{
     AccessLists, Archive, Control, CreateFormat, CreateOptions, EntryId, EntryKind, Error,
     ExistingItem, LeftOutItem, Level, MacMetadata, OpenOptions, Progress, Trash,
@@ -87,6 +91,17 @@ pub struct EditOptions {
 pub struct Saved {
     /// The content of the new folders that stayed outside. See [`Changes::left_out`].
     pub left_out: Vec<LeftOutItem>,
+}
+
+/// The content of the new archive for [`Changes::check`].
+struct Expected<'a> {
+    plan: &'a Plan<'a>,
+    sources: &'a [Source],
+    password: Option<&'a str>,
+    /// The data of a tar archive without its compression.
+    digest: Option<Digest>,
+    /// The size of all items in bytes.
+    size: u64,
 }
 
 impl Archive {
@@ -405,20 +420,16 @@ impl Changes {
             meter: RefCell::new(Meter::new(control, Some(total), None)),
             failure: RefCell::new(None),
         };
-        self.write(&job, &plan, &new)?;
+        let digest = self.write(&job, &plan, &new)?;
         copy_attributes(&path, &new)?;
-        let done = Progress {
-            bytes: size,
-            total_bytes: Some(total),
-            ..Progress::default()
+        let expected = Expected {
+            plan: &plan,
+            sources: &sources,
+            password: create_options.password.as_deref(),
+            digest,
+            size,
         };
-        self.check(
-            &new,
-            &plan,
-            &sources,
-            &create_options,
-            &control.next_step(done),
-        )?;
+        self.check(&new, &expected, control)?;
 
         volumes.check_unchanged()?;
         control.check()?;
@@ -544,42 +555,47 @@ impl Changes {
         parts.join("/")
     }
 
-    /// Writes the new archive.
-    fn write(&self, job: &Job<'_>, plan: &Plan<'_>, path: &Path) -> Result<(), Error> {
+    /// Writes the new archive. The result describes the data of a tar archive.
+    fn write(&self, job: &Job<'_>, plan: &Plan<'_>, path: &Path) -> Result<Option<Digest>, Error> {
         let archive = &self.archive;
-        let file = File::create_new(path).map_err(Error::file(path))?;
+        // The change of a ZIP archive also reads the new file.
+        let mut options = File::options();
+        let file = options.read(true).write(true).create_new(true).open(path);
+        let file = file.map_err(Error::file(path))?;
         let output = BufWriter::with_capacity(BUFFER_SIZE, file);
+        let mut digest = None;
         let output = match archive.container() {
             Container::SevenZip { archive: list, .. } => {
                 seven_zip::write(job, archive, list, plan, output)
             }
-            Container::Tar(format) => tar::write(job, archive, plan, *format, output),
+            Container::Tar(format) => {
+                tar::write(job, archive, plan, *format, output).map(|(output, found)| {
+                    digest = Some(found);
+                    output
+                })
+            }
             _ => zip::write(job, archive, plan, output),
         }?;
-        output
+        let mut file = output
             .into_inner()
-            .map_err(io::IntoInnerError::into_error)
-            // The old archive can be the only other copy, and the trash is not a must.
-            .and_then(|file| file.sync_all())
-            .map_err(|error| job.fail(error))
+            .map_err(|error| job.fail(error.into_error()))?;
+        if matches!(archive.container(), Container::Zip) {
+            zip::restore_flags(job, archive, plan, &mut file)?;
+        }
+        // The old archive can be the only other copy, and the trash is not a must.
+        file.sync_all().map_err(|error| job.fail(error))?;
+        Ok(digest)
     }
 
-    /// Opens the new archive, compares its list with the expected one, and reads all data.
-    fn check(
-        &self,
-        path: &Path,
-        plan: &Plan<'_>,
-        sources: &[Source],
-        options: &CreateOptions,
-        control: &Control,
-    ) -> Result<(), Error> {
+    /// Opens the new archive, and compares its list with the expected one. The function
+    /// compares the copied data with the old archive, and reads all other data.
+    fn check(&self, path: &Path, expected: &Expected<'_>, control: &Control) -> Result<(), Error> {
         let not_saved = |item, error: &Error| Error::NotSaved {
             item,
             reason: crate::error::sentence(&error.to_string()),
         };
-        let password = options.password.clone();
         let open_options = OpenOptions {
-            password: password.clone(),
+            password: expected.password.map(str::to_owned),
             language: None,
         };
         let archive = match Archive::open(path, &open_options, control) {
@@ -588,35 +604,71 @@ impl Changes {
             }
             result => result?,
         };
-        let mut expected = plan.descriptions();
-        expected.extend(sources.iter().map(Source::description));
-        expected.sort_unstable();
+        let mut descriptions = expected.plan.descriptions();
+        descriptions.extend(expected.sources.iter().map(Source::description));
+        descriptions.sort_unstable();
         let encoding = self.archive.current_encoding();
         let records = archive.records().iter();
         let mut found: Vec<_> = records
             .map(|record| describe(record, record.name.decode(encoding)))
             .collect();
         found.sort_unstable();
-        if archive.damage().is_some() || found != expected {
+        if archive.damage().is_some() || found != descriptions {
             return Err(Error::NotSaved {
                 item: None,
                 reason: "The list of the content is different.".to_owned(),
             });
         }
-        let result = archive.verify(password.as_deref(), control)?;
-        let damage = result.damaged.into_iter().next();
-        let reason = |reason: &str| crate::error::sentence(reason);
-        match (damage, result.archive_damage) {
-            (None, None) => Ok(()),
-            (Some(item), _) => Err(Error::NotSaved {
-                item: Some(item.path),
-                reason: reason(&item.reason),
-            }),
-            (None, Some(damage)) => Err(Error::NotSaved {
-                item: None,
-                reason: reason(&damage),
-            }),
+        match self.check_data(&archive, expected, control) {
+            Err(error @ Error::Damaged { .. }) => Err(not_saved(None, &error)),
+            result => result,
         }
+    }
+
+    /// Checks the data of the new archive. See [`Self::check`].
+    fn check_data(
+        &self,
+        new: &Archive,
+        expected: &Expected<'_>,
+        control: &Control,
+    ) -> Result<(), Error> {
+        let Expected {
+            plan,
+            password,
+            size,
+            ..
+        } = *expected;
+        // The write of the archive was the first half of the work.
+        let done = |bytes| Progress {
+            bytes: size + bytes,
+            total_bytes: Some(size.saturating_mul(2)),
+            ..Progress::default()
+        };
+        let step = control.next_step(done(0));
+        if let Some(digest) = &expected.digest {
+            return tar::compare(new, digest, size, &step);
+        }
+        let mut comparison = Comparison::new(&self.archive, new, &step);
+        let compared = match (self.archive.container(), new.container()) {
+            (
+                Container::SevenZip { archive: old, .. },
+                Container::SevenZip { archive: new, .. },
+            ) => seven_zip::compare(&mut comparison, old, new, plan),
+            _ => zip::compare(&mut comparison, plan),
+        }?;
+        let done = done(comparison.size());
+        let is_wanted = |record: usize| !compared.contains(&record);
+        let result = new.verify_records(is_wanted, password, &control.next_step(done))?;
+        let mut items = result.damaged.into_iter().chain(result.unsupported);
+        let (item, reason) = match (items.next(), result.archive_damage) {
+            (None, None) => return Ok(()),
+            (Some(item), _) => (Some(item.path), item.reason),
+            (None, Some(reason)) => (None, reason),
+        };
+        Err(Error::NotSaved {
+            item,
+            reason: crate::error::sentence(&reason),
+        })
     }
 }
 
@@ -650,4 +702,72 @@ fn file_name(path: &Path) -> Option<String> {
 /// Returns a text that is equal for two names that the disk of most Macs treats as equal.
 fn key(name: &str) -> String {
     name.to_lowercase().nfc().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::{create, format::library::read_tar};
+
+    #[test]
+    fn the_check_finds_a_wrong_copy() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        // Data without a pattern, so that no format makes it much smaller.
+        let mut state = 1_u32;
+        let mut next = || {
+            state = state.wrapping_mul(0x915f_77f5).wrapping_add(1);
+            state.to_be_bytes()[0]
+        };
+        let data: Vec<u8> = (0..10_000).map(|_| next()).collect();
+        fs::write(path("a"), &data).unwrap();
+        for format in [
+            CreateFormat::Zip,
+            CreateFormat::SevenZip,
+            CreateFormat::TarGz,
+        ] {
+            let old = path(&format!("old.{}", format.extension()));
+            let options = CreateOptions {
+                format,
+                ..CreateOptions::default()
+            };
+            let control = Control::default();
+            create(&[path("a")], &old, &options, &control).unwrap();
+            let archive = Archive::open(&old, &OpenOptions::default(), &control).unwrap();
+            let digest = matches!(archive.container(), Container::Tar(_)).then(|| {
+                let mut digest = Digest::default();
+                read_tar(archive.volumes(), &control, &mut |data| {
+                    digest.update(data);
+                    Ok(())
+                })
+                .unwrap();
+                digest
+            });
+            let changes = Changes::new(archive).unwrap();
+            let plan = Plan::new(&changes, None, &control).unwrap();
+            let expected = Expected {
+                plan: &plan,
+                sources: &[],
+                password: None,
+                digest,
+                size: plan.size(),
+            };
+            let check = |path: &Path| changes.check(path, &expected, &control);
+            check(&old).unwrap();
+
+            let mut wrong = fs::read(&old).unwrap();
+            // The data of the file needs most of the archive.
+            let position = wrong.len() / 2;
+            wrong[position] ^= 1;
+            let new = path(&format!("new.{}", format.extension()));
+            fs::write(&new, wrong).unwrap();
+            let error = check(&new).unwrap_err();
+            assert!(
+                matches!(error, Error::NotSaved { .. }),
+                "{format:?}: {error}"
+            );
+        }
+    }
 }

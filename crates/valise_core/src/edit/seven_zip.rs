@@ -2,14 +2,21 @@
 
 use std::{
     cell::RefCell,
-    io::{self, Read, Seek, Write},
+    collections::HashSet,
+    io::{self, Read, Seek, SeekFrom, Write},
     panic::resume_unwind,
     thread,
 };
 
-use sevenz_rust2::{Archive as Source, ArchiveEntry, ArchiveWriter, SourceReader as EntryReader};
+use sevenz_rust2::{
+    Archive as Source, ArchiveEntry, ArchiveWriter, SIGNATURE_HEADER_SIZE,
+    SourceReader as EntryReader,
+};
 
-use super::plan::{Outcome, Plan};
+use super::{
+    compare::{Comparison, different},
+    plan::{Outcome, Plan},
+};
 use crate::{
     Archive, Error,
     archive::{BUFFER_SIZE, check_found},
@@ -30,41 +37,31 @@ pub fn write<W: Write + Seek>(
     output: W,
 ) -> Result<W, Error> {
     let mut writer = start(job, output)?;
-    let blocks = &source.stream_map.file_block_index;
-    let block_of = |index: usize| blocks.get(index).copied().flatten();
-    // An empty file can stand between the files of a block, but has no data there.
-    let mut files = vec![Vec::new(); source.blocks.len()];
-    for (index, entry) in source.files.iter().enumerate() {
-        if let Some(block) = block_of(index).filter(|_| entry.has_stream) {
-            files[block].push(index);
-        }
-    }
-    let name = |index: usize| {
-        let name = plan.name(index)?;
-        Some(name.decode(archive.current_encoding()))
+    let mut blocks = blocks(source);
+    let block_of = |index: usize| {
+        let block = source.stream_map.file_block_index.get(index).copied();
+        block.flatten().filter(|_| source.files[index].has_stream)
+    };
+    let name = |index: usize| match plan.outcome(index) {
+        Outcome::Keep => Some(source.files[index].name.clone()),
+        _ => Some(plan.name(index)?.decode(archive.current_encoding())),
     };
     for (index, entry) in source.files.iter().enumerate() {
-        if let Some(block) = block_of(index).filter(|_| entry.has_stream) {
+        if let Some(block) = block_of(index) {
             // The first file of a block stands for all of them.
-            let files = std::mem::take(&mut files[block]);
+            let files = std::mem::take(&mut blocks[block]);
             if files.is_empty() {
                 continue;
             }
+            let is_copied = is_copied(source, plan, &files);
             let block = Block {
                 index: block,
                 entries: files
                     .iter()
-                    .map(|index| {
-                        let entry = &source.files[*index];
-                        let name = match plan.outcome(*index) {
-                            Outcome::Keep => Some(entry.name.clone()),
-                            _ => name(*index),
-                        };
-                        (*index, name, entry)
-                    })
+                    .map(|index| (*index, name(*index), &source.files[*index]))
                     .collect(),
             };
-            block.write(job, archive, source, &mut writer)?;
+            block.write(is_copied, job, archive, source, &mut writer)?;
         } else if let Some(name) = name(index) {
             let entry = ArchiveEntry {
                 name,
@@ -79,6 +76,121 @@ pub fn write<W: Write + Seek>(
     writer.finish().map_err(|error| job.fail(error))
 }
 
+/// Returns the files with data in each block. An empty file can stand between the files of a
+/// block, but has no data there.
+fn blocks(source: &Source) -> Vec<Vec<usize>> {
+    let mut blocks = vec![Vec::new(); source.blocks.len()];
+    let files = source.files.iter().zip(&source.stream_map.file_block_index);
+    for (index, (entry, block)) in files.enumerate() {
+        if let Some(block) = block.filter(|_| entry.has_stream) {
+            blocks[block].push(index);
+        }
+    }
+    blocks
+}
+
+/// Returns whether the new archive gets a copy of a block. A copy needs the checksums of all
+/// files.
+fn is_copied(source: &Source, plan: &Plan<'_>, files: &[usize]) -> bool {
+    let mut files = files.iter();
+    files.all(|index| *plan.outcome(*index) != Outcome::Remove && source.files[*index].has_crc)
+}
+
+/// Compares the compressed data of the copied blocks. Returns the positions of their files in
+/// the new archive.
+pub fn compare(
+    comparison: &mut Comparison<'_>,
+    old: &Source,
+    new: &Source,
+    plan: &Plan<'_>,
+) -> Result<HashSet<usize>, Error> {
+    let archive = comparison.old;
+    let (mut old_reader, mut new_reader) = comparison.readers();
+    let mut found = HashSet::new();
+    let mut old_blocks: Vec<_> = blocks(old).into_iter().enumerate().collect();
+    // The writer goes through the files, and not through the blocks.
+    old_blocks.sort_by_key(|(_, files)| files.first().copied());
+    let stays = |index: &usize| *plan.outcome(*index) != Outcome::Remove;
+    old_blocks.retain(|(_, files)| files.iter().any(stays));
+    // The blocks with new files follow at the end.
+    for ((old_index, files), (new_index, new_files)) in old_blocks
+        .into_iter()
+        .zip(blocks(new).into_iter().enumerate())
+    {
+        if !is_copied(old, plan, &files) {
+            continue;
+        }
+        let name = plan.name(files[0]).expect("the file stays");
+        let different = || different(name.decode(archive.current_encoding()));
+        let entries = |source: &Source, files: &[usize]| -> Vec<(u64, u64)> {
+            let files = files.iter().map(|index| &source.files[*index]);
+            files.map(|entry| (entry.size, entry.crc)).collect()
+        };
+        let (Some(old_streams), Some(new_streams)) =
+            (streams(old, old_index), streams(new, new_index))
+        else {
+            return Err(different());
+        };
+        let is_same = is_same_method(&old.blocks[old_index], &new.blocks[new_index])
+            && entries(old, &files) == entries(new, &new_files)
+            && old_streams.len() == new_streams.len();
+        if !is_same {
+            return Err(different());
+        }
+        let mut size: u64 = files.iter().map(|index| old.files[*index].size).sum();
+        for ((old_start, old_length), (new_start, new_length)) in
+            old_streams.into_iter().zip(new_streams)
+        {
+            for (reader, start, volumes) in [
+                (&mut old_reader, old_start, archive.volumes()),
+                (&mut new_reader, new_start, comparison.new.volumes()),
+            ] {
+                reader
+                    .seek(SeekFrom::Start(start))
+                    .map_err(|error| volumes.read_error(comparison.control, error))?;
+            }
+            // The first stream contains most of the data.
+            let size = std::mem::take(&mut size);
+            if old_length != new_length
+                || !comparison.is_same(&mut old_reader, &mut new_reader, old_length, size)?
+            {
+                return Err(different());
+            }
+        }
+        found.extend(new_files);
+    }
+    Ok(found)
+}
+
+/// Returns whether two blocks have the same methods with the same parameters.
+fn is_same_method(old: &sevenz_rust2::Block, new: &sevenz_rust2::Block) -> bool {
+    let sizes = |block: &sevenz_rust2::Block| -> Vec<u64> {
+        let indices = 0..block.coders.len();
+        indices
+            .map(|index| block.get_unpack_size_at_index(index))
+            .collect()
+    };
+    old.coders == new.coders
+        && old.bind_pairs().eq(new.bind_pairs())
+        && old.packed_streams() == new.packed_streams()
+        && sizes(old) == sizes(new)
+}
+
+/// Returns the position in the file and the length of each compressed stream of a block.
+fn streams(source: &Source, block: usize) -> Option<Vec<(u64, u64)>> {
+    let map = &source.stream_map;
+    let first = *map.block_first_pack_stream_index().get(block)?;
+    let indices = first..first + source.blocks[block].packed_streams().len();
+    indices
+        .map(|index| {
+            let start = SIGNATURE_HEADER_SIZE
+                .checked_add(source.pack_pos())?
+                .checked_add(*map.pack_stream_offsets().get(index)?)?;
+            Some((start, *source.pack_sizes().get(index)?))
+        })
+        .collect()
+}
+
 /// Files that the archive compresses together.
 struct Block<'a> {
     index: usize,
@@ -90,6 +202,7 @@ struct Block<'a> {
 impl Block<'_> {
     fn write<W: Write + Seek>(
         self,
+        is_copied: bool,
         job: &Job<'_>,
         archive: &Archive,
         source: &Source,
@@ -99,11 +212,7 @@ impl Block<'_> {
             return Ok(());
         };
         job.meter.borrow_mut().start_item(|| first)?;
-        // A copy needs the checksums of all files.
-        let is_copy = |(_, name, entry): &(usize, Option<String>, &ArchiveEntry)| {
-            name.is_some() && entry.has_crc
-        };
-        if !self.entries.iter().all(is_copy) {
+        if !is_copied {
             return self.compress(job, archive, writer);
         }
         let size = self.entries.iter().map(|(_, _, entry)| entry.size).sum();

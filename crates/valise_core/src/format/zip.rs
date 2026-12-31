@@ -16,13 +16,15 @@ use zip::{
 use super::{
     Container, Data, Decoder, Flow, LONGEST_TEXT, Listing, RecordList, Request, TYPE_FILE,
     TYPE_FOLDER, TYPE_MASK, TYPE_SYMLINK, Wanted, permissions, windows_time,
-    zip_volumes::{FLAG_UNICODE, JoinedDirectory, extra_fields, read_u16, read_u32, read_u64},
+    zip_volumes::{FLAG_UNICODE, JoinedDirectory, read_u16, read_u32, read_u64},
 };
 use crate::{
     Control, Error,
     tree::{RawName, Record, RecordKind},
     volumes::{VolumeReader, Volumes},
 };
+
+pub(crate) use super::zip_volumes::extra_fields;
 
 /// The size of the buffer between the file and the decoder.
 const BUFFER_SIZE: usize = 128 * 1024;
@@ -198,6 +200,9 @@ impl Decoder for ZipDecoder {
             let flow = match file {
                 Ok(mut file) => each(index, &mut |buffer| {
                     file.read(buffer).map_err(|error| {
+                        if let Some(error) = unsupported_method(&error) {
+                            return error;
+                        }
                         let is_invalid = error.raw_os_error().is_none() && !control.is_canceled();
                         if is_invalid && self.has_weak_encryption[index] {
                             Error::WrongPassword
@@ -231,12 +236,25 @@ pub(crate) fn to_error(volumes: &Volumes, control: &Control, error: ZipError) ->
         ZipError::UnsupportedArchive(reason) => {
             Error::Unsupported(format!("Valise cannot read this ZIP archive: {reason}"))
         }
-        ZipError::CompressionMethodNotSupported(method) => Error::Unsupported(format!(
-            "Valise does not support the compression method {method} of this ZIP archive"
-        )),
+        ZipError::CompressionMethodNotSupported(method) => unsupported(method),
         ZipError::InvalidArchive(reason) => Error::damaged(reason),
         error => Error::damaged(error.to_string()),
     }
+}
+
+/// Returns the error of a decoder for a method that the crate `zip` does not support. The
+/// decoder reports it at the first read.
+fn unsupported_method(error: &std::io::Error) -> Option<Error> {
+    match error.get_ref()?.downcast_ref()? {
+        ZipError::CompressionMethodNotSupported(method) => Some(unsupported(*method)),
+        _ => None,
+    }
+}
+
+fn unsupported(method: u16) -> Error {
+    Error::Unsupported(format!(
+        "Valise does not support the compression method {method} of this ZIP archive"
+    ))
 }
 
 /// A record of the central directory.
