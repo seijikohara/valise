@@ -729,3 +729,15 @@ fn the_menu_of_a_row_shows_the_key_return(cx: &mut TestAppContext) {
     window.press("enter");
     assert_eq!(names(folder.path()), ["plan.txt", "trip.zip"]);
 }
+
+#[gpui_kit::test]
+fn a_reload_closes_the_list_of_the_encodings(cx: &mut TestAppContext) {
+    let folder = folder();
+    let mut window = open_japanese(folder.path(), cx);
+    window.show_encodings();
+    window.press("tab down");
+    assert!(window.has(("encoding", 0_usize)));
+    window.press("cmd-r");
+    assert!(window.read(|view, _| view.listing().is_some()));
+    assert!(!window.has(("encoding", 0_usize)));
+}

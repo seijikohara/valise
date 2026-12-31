@@ -233,6 +233,8 @@ impl ArchiveView {
                     .collect(),
             }
         });
+        // The list of the encodings would open again after the reading.
+        self.shows_encodings = false;
         let work = self.start_reading(self.password.clone(), kept, window, cx);
         self.state = State::Reading {
             fraction: None,
