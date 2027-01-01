@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+#
+# Downloads the RAR archives for the test "reads_the_archives_of_other_projects".
+#
+# Usage: script/fetch-rar-archives <folder>
+#
+# No free program creates RAR archives with a password. The archives come from
+# the tests of libarchive and of rarfile, and RAR created them. The script
+# compares each file with its Git object, so the content cannot change.
+set -euo pipefail
+
+readonly folder="${1:?Usage: script/fetch-rar-archives <folder>}"
+mkdir -p "$folder"
+
+# Downloads the files of a folder. The standard input has an object and a name in
+# each line.
+fetch() {
+    local repository="$1" commit="$2" source="$3"
+    local object name file
+    while read -r object name; do
+        file="$folder/$name"
+        curl --fail --silent --show-error --location --retry 3 --output "$file" \
+            "https://raw.githubusercontent.com/$repository/$commit/$source/$name"
+        if [[ "$(git hash-object --no-filters "$file")" != "$object" ]]; then
+            echo "$name has another content than expected" >&2
+            return 1
+        fi
+        case "$name" in
+        *.uu) uudecode -o "${file%.uu}" "$file" ;;
+        esac
+    done
+}
+
+fetch libarchive/libarchive 68acf70c1fb6e490e45bbd0c29590945c29a069d libarchive/test <<'FILES'
+584183b4a46f6ae5eee33e1946aa705682a5c80c test_read_format_rar4_encrypted.rar.uu
+3d7aa806a86dc93701ce9c71940fcc2334bd2daa test_read_format_rar4_encrypted_filenames.rar.uu
+7d73ee86d9ef47fd4e06e8e3b76b9d2fe204c19a test_read_format_rar4_solid_encrypted.rar.uu
+0a52fa26bb3c92e09b63f87274fedd81e4f171a9 test_read_format_rar5_encrypted.rar.uu
+931240a16d49808cfe8bae95a2131b3c0236db34 test_read_format_rar5_encrypted_filenames.rar.uu
+d3113a3059174b0c4f84522dd8c4aa0a1d2576a8 test_read_format_rar5_solid_encrypted.rar.uu
+4f3dbfb33127498e12ce94e7d76ded18a790e200 test_read_format_rar5_solid_encrypted_filenames.rar.uu
+FILES
+
+fetch markokr/rarfile d2f7df6fc843dae356fd6b0a85971dc36fd6e757 test/files <<'FILES'
+f01e63aac6e3f899cf30c505fcf50bef46e44154 rar5-psw.rar
+4a3300819e58c95c16d043c4ec1a36ff80ff59fa rar5-psw-blake.rar
+ed6d2f1b4bfb7555897312f8687b6026bb2ed432 rar5-hpsw.rar
+dd1beabf48e5981759fe94cae31ed5261447b02a rar3-comment-psw.rar
+37210ad622d6e4530340a232143344bf722733a9 rar3-comment-hpsw.rar
+FILES
