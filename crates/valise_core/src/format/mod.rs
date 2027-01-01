@@ -4,7 +4,8 @@
 //!   more compression methods than libarchive.
 //! - The crate `sevenz-rust2` reads 7z archives. libarchive does not support their
 //!   encryption.
-//! - libarchive reads all other formats.
+//! - libarchive reads all other formats. The module `rar` decrypts RAR archives for
+//!   libarchive.
 
 pub(crate) mod library;
 mod rar;
@@ -259,11 +260,14 @@ pub(crate) fn list(
     if magic == b"7z\xbc\xaf\x27\x1c" {
         return seven_zip::list(volumes, reader, password, control);
     }
-    rar::check_encryption(volumes, control)?;
+    if let Some(listing) = rar::list(volumes, password, control)? {
+        return Ok(listing);
+    }
     let listing = library::list(volumes, reader, password, control)?;
-    // libarchive finds the encrypted files of RAR 4.
+    // The module `rar` ignores an archive with a damaged header before the encrypted files.
+    // libarchive would return random data for these files.
     if listing.format == library::RAR && listing.records.iter().any(|record| record.is_encrypted) {
-        return Err(rar::encryption_error());
+        return Err(Error::unsupported_encryption());
     }
     Ok(listing)
 }

@@ -15,7 +15,7 @@ use valise_libarchive::{Decompressor, Header, Kind, Reader};
 
 use super::{
     Container, Data, Decoder, Flow, Listing, RecordList, Request, Wanted, error_reason,
-    permissions, rar, read_fully, tar::Member,
+    permissions, read_fully, tar::Member,
 };
 use crate::{
     Control, CreateFormat, Error,
@@ -550,7 +550,8 @@ fn single_file(volumes: &Volumes) -> Record {
     }
 }
 
-fn to_record(header: Header, format: &str) -> Record {
+/// Describes an entry of an archive. `format` is the name from libarchive.
+pub(super) fn to_record(header: Header, format: &str) -> Record {
     let has_unicode = UNICODE_FORMATS.iter().any(|name| format.contains(name));
     let name = |name: Vec<u8>| {
         if !has_unicode {
@@ -674,8 +675,6 @@ pub(crate) fn to_error(
         Error::WrongPassword
     } else if lowercase.contains("passphrase required") {
         Error::PasswordRequired
-    } else if lowercase.contains("rar encryption") {
-        rar::encryption_error()
     } else if lowercase.contains("encrypt") {
         Error::unsupported_encryption()
     } else if contains(&["unsupported", "not supported", "unavailable"]) {
