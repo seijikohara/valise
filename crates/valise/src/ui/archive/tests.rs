@@ -824,6 +824,27 @@ fn voiceover_reads_the_texts_of_an_archive(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn voiceover_reads_whether_a_folder_is_open(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    let states = |window: &mut TestWindow<ArchiveView>| -> Vec<String> {
+        let ids: Vec<_> = window.read(|view, _| view.list.rows.iter().map(|row| row.id).collect());
+        window.cx.update(|window, _| {
+            let descriptions = ids.iter().map(|id| {
+                let row = window.find(("item", id.index()));
+                row.description().unwrap().to_owned()
+            });
+            descriptions
+                .map(|text| text.split(", ").take(2).collect::<Vec<_>>().join(", "))
+                .collect()
+        })
+    };
+    let (open, closed) = ("Expanded, Folder", "Collapsed, Folder");
+    assert_eq!(states(&mut window), [open, closed, "Text, 6 bytes"]);
+    window.press("home left");
+    assert_eq!(states(&mut window), [closed]);
+}
+
+#[gpui_kit::test]
 fn voiceover_reads_a_message(cx: &mut TestAppContext) {
     let (_folder, mut window) = open_items(cx);
     window.cx.update(|window, cx| {

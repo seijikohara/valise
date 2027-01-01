@@ -423,7 +423,14 @@ impl ArchiveView {
         } else {
             new_name.map(|_| format!("was {}", format::visible(&entry.name)))
         };
-        let description = describe(content, id, change.as_deref(), folder.as_deref(), columns);
+        let description = describe(
+            content,
+            id,
+            has_children.then_some(is_open),
+            change.as_deref(),
+            folder.as_deref(),
+            columns,
+        );
         let name = cell(Column::Name)
             .items_center()
             .pl(px(indent))
@@ -586,18 +593,21 @@ fn cell(column: Column) -> Div {
     }
 }
 
-/// Returns the text that VoiceOver reads after the name of a row. A state is first, and the
-/// values of the visible columns follow.
+/// Returns the text that VoiceOver reads after the name of a row. The states are first, and
+/// the values of the visible columns follow.
 fn describe(
     content: &Loaded,
     id: EntryId,
+    is_open: Option<bool>,
     change: Option<&str>,
     folder: Option<&str>,
     columns: &[Column],
 ) -> String {
     let listing = &content.listing;
     let entry = listing.entry(id);
-    let mut parts: Vec<String> = change.map(ToOwned::to_owned).into_iter().collect();
+    let state = is_open.map(|is_open| if is_open { "Expanded" } else { "Collapsed" });
+    let states = state.into_iter().chain(change);
+    let mut parts: Vec<String> = states.map(ToOwned::to_owned).collect();
     parts.push(listing.kind(id).to_owned());
     parts.extend(folder.filter(|it| !it.is_empty()).map(ToOwned::to_owned));
     let others = columns.iter().filter(|column| **column != Column::Kind);

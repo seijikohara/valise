@@ -583,6 +583,7 @@ The keys <kbd>⌘+</kbd>, <kbd>⌘−</kbd>, and <kbd>⌘0</kbd> also change the
 | `~/Library/Preferences/io.github.seijikohara.valise.plist` | The settings, the paths of up to 20 recent archives, and the size of the window. The file also contains the earlier default app for each type that Valise took over. | Always |
 | A hidden folder in the target folder. The name starts with `.valise-`. | The unfinished files, and the items that Valise replaces | During an extraction, a compression, or a save of changes |
 | A small file in `~/Library/Application Support/Valise` | The path of the hidden folder | During an extraction, a compression, or a save of changes |
+| `io.github.seijikohara.valise.lock` in the temporary folder of your account (`$TMPDIR`) | The process ID of the running app. Valise locks the file, and therefore runs only once. | Always |
 
 - **Never on the disk:** Valise never stores a password or the content of an archive.
 - **No transfer:** Valise sends nothing to anyone. The [README](../README.md#privacy) describes the links that open your browser.
