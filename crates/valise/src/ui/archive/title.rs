@@ -12,7 +12,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative,
+    px, relative, text,
 };
 
 use super::ArchiveView;
@@ -53,7 +53,7 @@ impl ArchiveView {
                     .truncate()
                     .text_size(BODY)
                     .font_semibold()
-                    .child(name),
+                    .child(text!(name)),
             )
             .children(
                 self.listing()

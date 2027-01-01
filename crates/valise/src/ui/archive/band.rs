@@ -94,24 +94,27 @@ impl ArchiveView {
         } = segment;
         let selection = &self.list.selection;
         let is_selected = !ids.is_empty() && ids.iter().all(|id| selection.contains(id));
-        let (name, description) = match &*ids {
+        let size = format::size(size);
+        let (name, description, tooltip) = match &*ids {
             [id] => {
                 let name = format::visible(&content.listing.entry(*id).name);
-                (name.clone(), name)
+                let tooltip = format!("{name}, {size}");
+                (name, size, tooltip)
             }
             ids => {
                 let count = format::digits(ids.len());
-                (format!("{count} more"), format!("{count} small items"))
+                let description = format!("{count} small items, {size}");
+                (format!("{count} more"), description.clone(), description)
             }
         };
-        let description = format!("{description}, {}", format::size(size));
         let color = content_color(kind, cx);
         let theme = cx.theme();
         div()
             .id(("segment", index))
             .test_support()
             .role(Role::Button)
-            .aria_label(description.clone())
+            .aria_label(name.clone())
+            .aria_description(description)
             .flex_none()
             .w(scaled(width))
             .h_full()
@@ -136,7 +139,7 @@ impl ArchiveView {
                         this.child(div().min_w_0().truncate().child(name))
                     }),
             )
-            .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.reveal(&ids, window, cx)))
     }
 }
@@ -144,6 +147,7 @@ impl ArchiveView {
 /// Explains a color of the band.
 fn legend(content: Content, share: f64, cx: &App) -> impl IntoElement + use<> {
     h_flex()
+        .id(content.label())
         .flex_none()
         .gap_1p5()
         .child(

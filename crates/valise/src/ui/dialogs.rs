@@ -19,6 +19,7 @@ use valise_core::ExistingItem;
 use crate::{
     desktop, format,
     theme::{BODY, CAPTION, scaled},
+    ui::elements::readable,
 };
 
 const WIDTH: f32 = 440.;
@@ -255,11 +256,12 @@ pub fn report(report: Report, window: &mut Window, cx: &mut App) {
 }
 
 /// Shows a text in a dialog.
+#[track_caller]
 pub fn paragraph(text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .text_size(BODY)
         .line_height(relative(1.5))
-        .child(text.into())
+        .child(readable(text))
 }
 
 #[cfg(test)]

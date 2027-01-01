@@ -76,6 +76,14 @@ impl TestWindow<ArchiveView> {
             .update(|window, _| window.find(row).label().map(ToString::to_string));
         label.unwrap()
     }
+
+    fn is_removed(&mut self, position: usize) -> bool {
+        let row = self.read(|view, _| ("item", view.list.order[position].index()));
+        let description = self
+            .cx
+            .update(|window, _| window.find(row).description().map(ToString::to_string));
+        description.unwrap().starts_with("removed, ")
+    }
 }
 
 #[gpui_kit::test]
@@ -92,9 +100,9 @@ fn the_changes_wait_for_the_command_save(cx: &mut TestAppContext) {
     window.input("schedule.txt");
     window.press("enter");
     assert!(!window.has_dialog());
-    assert!(window.label(2).contains("schedule.txt"));
+    assert_eq!(window.label(2), "schedule.txt");
     window.press("up right down cmd-backspace");
-    assert!(window.label(2).contains("removed"));
+    assert!(window.is_removed(2));
     assert_eq!(window.change_count(), 3);
     assert_eq!(fs::read(&path).unwrap(), old, "nothing is saved yet");
 
@@ -127,7 +135,7 @@ fn the_user_takes_changes_back(cx: &mut TestAppContext) {
     assert_eq!(window.change_count(), 2);
     window.press("alt-cmd-backspace");
     assert_eq!(window.change_count(), 1);
-    assert!(!window.label(1).contains("removed"));
+    assert!(!window.is_removed(1));
     let map = folder.path().join("map.pdf");
     write(&map, b"map");
     window.add(vec![map]);
@@ -159,7 +167,7 @@ fn a_used_name_is_a_question(cx: &mut TestAppContext) {
     window.add(vec![plan]);
     window.click("replace");
     assert_eq!(window.additions(), ["plan 2.txt", "plan.txt"]);
-    assert!(window.label(2).contains("removed"));
+    assert!(window.is_removed(2));
     window.press("cmd-s");
     let archive = open(&folder.path().join("trip.zip"));
     let names = paths(&archive);

@@ -3,9 +3,9 @@
 use std::{ops::Range, sync::Arc};
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement, KeyDownEvent,
-    Keystroke, MouseButton, ParentElement as _, Role, ScrollStrategy, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    Action, AnyElement, App, ClickEvent, Context, Div, InteractiveElement as _, IntoElement,
+    KeyDownEvent, Keystroke, MouseButton, ParentElement as _, Role, ScrollStrategy, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
         kbd::Kbd,
@@ -18,20 +18,20 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px, transparent_white, uniform_list,
 };
-use valise_core::{EntryId, EntryKind};
+use valise_core::{EntryId, EntryKind, Refusal};
 
 use super::{ArchiveView, Loaded, drag::DraggedItems};
 use crate::{
     actions::{
         AddFiles, Collapse, Expand, ExtendNext, ExtendPrevious, Extract, ExtractTo, LIST_CONTEXT,
         RemoveItems, RenameItem, RevertItems, SelectAllRows, SelectFirst, SelectLast, SelectNext,
-        SelectNone, SelectPrevious, dispatch,
+        SelectNone, SelectPrevious, WINDOW_CONTEXT, dispatch,
     },
     assets::IconName,
     format,
     model::{Column, Content, Listing, Row},
     theme::{BODY, CAPTION, content_color, scaled, text_scale},
-    ui::elements::{caption, empty, equal_digits},
+    ui::elements::{button_caption, empty, equal_digits, shortcut},
 };
 
 const ROW_HEIGHT: f32 = 28.;
@@ -44,6 +44,8 @@ const TRIANGLE: f32 = 16.;
 const PADDING: f32 = 12.;
 /// The name of the key that extracts the items.
 const RETURN: &str = "enter";
+/// The state of an encrypted item.
+pub(super) const NEEDS_PASSWORD: &str = "Needs a password";
 /// The smallest useful width of the names.
 const NAME_WIDTH: f32 = 200.;
 
@@ -95,7 +97,7 @@ pub fn icon(listing: &Listing, id: EntryId, is_open: bool) -> IconName {
         EntryKind::Folder if is_open => return IconName::FolderOpen,
         EntryKind::Folder => return IconName::Folder,
         EntryKind::Symlink | EntryKind::HardLink => return IconName::Link,
-        EntryKind::File | EntryKind::Special => {}
+        EntryKind::File | EntryKind::Copy | EntryKind::Special => {}
     }
     match (listing.content(id), listing.kind(id)) {
         (Content::Media, "Video") => IconName::Film,
@@ -413,10 +415,7 @@ impl ArchiveView {
             let folder = path
                 .rsplit_once('/')
                 .map(|(folder, _)| format::visible(folder));
-            caption(folder.unwrap_or_default(), cx)
-                .flex_1()
-                .min_w_0()
-                .truncate()
+            folder.unwrap_or_default()
         });
         let visible_name = format::visible(new_name.unwrap_or(&entry.name));
         let change = if is_removed {
@@ -424,10 +423,14 @@ impl ArchiveView {
         } else {
             new_name.map(|_| format!("was {}", format::visible(&entry.name)))
         };
-        let mut label = format!("{visible_name}, {}", listing.kind(id));
-        if let Some(change) = &change {
-            label = format!("{label}, {change}");
-        }
+        let description = describe(
+            content,
+            id,
+            has_children.then_some(is_open),
+            change.as_deref(),
+            folder.as_deref(),
+            columns,
+        );
         let name = cell(Column::Name)
             .items_center()
             .pl(px(indent))
@@ -443,9 +446,9 @@ impl ArchiveView {
                     .min_w_0()
                     .truncate()
                     .when(is_removed, |this| this.line_through())
-                    .child(SharedString::from(visible_name)),
+                    .child(SharedString::from(visible_name.clone())),
             )
-            .children(change.map(|change| caption(change, cx).min_w_0().truncate()))
+            .children(change.map(|change| button_caption(change, cx).min_w_0().truncate()))
             .when(entry.is_encrypted, |this| {
                 this.child(
                     Icon::new(IconName::Lock)
@@ -454,14 +457,17 @@ impl ArchiveView {
                 )
             })
             .children(entry.refusal.map(|reason| refusal_mark(id, reason, cx)))
-            .children(folder);
+            .children(
+                folder.map(|folder| button_caption(folder, cx).flex_1().min_w_0().truncate()),
+            );
         let is_changed = is_removed || new_name.is_some();
         let (dragging, leaving) = (cx.entity(), cx.entity());
         h_flex()
             .id(("item", id.index()))
             .test_support()
             .role(Role::ListItem)
-            .aria_label(label)
+            .aria_label(visible_name)
+            .aria_description(description)
             .aria_selected(is_selected)
             .h(scaled(ROW_HEIGHT))
             .w_full()
@@ -503,24 +509,29 @@ impl ArchiveView {
                 leaving.update(cx, |this, cx| this.drag_out(window, cx));
                 None
             })
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |menu, window, _| {
+                let window_key = |action: &dyn Action| shortcut(action, WINDOW_CONTEXT, window);
+                let list_key = |action: &dyn Action| shortcut(action, LIST_CONTEXT, window);
+                // The binding of "Extract" belongs to the window. The list handles Return itself.
+                let extract_key = Keystroke {
+                    key: RETURN.to_owned(),
+                    ..Keystroke::default()
+                };
                 let menu = menu
-                    .item(extract_item())
-                    .item(PopupMenuItem::new("Extract to…").action(Box::new(ExtractTo)))
+                    .item(menu_item("Extract", Some(extract_key), Extract))
+                    .item(menu_item("Extract to…", window_key(&ExtractTo), ExtractTo))
                     .separator()
-                    .item(PopupMenuItem::new("Add files…").action(Box::new(AddFiles)));
+                    .item(menu_item("Add files…", window_key(&AddFiles), AddFiles));
                 if is_changed {
-                    let revert = PopupMenuItem::new("Take back the change");
-                    menu.item(revert.action(Box::new(RevertItems)))
+                    let key = list_key(&RevertItems);
+                    menu.item(menu_item("Take back the change", key, RevertItems))
                 } else {
                     menu
                 }
                 .when(!is_removed, |menu| {
-                    menu.item(PopupMenuItem::new("Rename…").action(Box::new(RenameItem)))
-                        .item(
-                            PopupMenuItem::new("Remove from the archive")
-                                .action(Box::new(RemoveItems)),
-                        )
+                    let remove = "Remove from the archive";
+                    menu.item(menu_item("Rename…", list_key(&RenameItem), RenameItem))
+                        .item(menu_item(remove, list_key(&RemoveItems), RemoveItems))
                 })
             })
             .into_any_element()
@@ -540,30 +551,36 @@ fn extract_on_return(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// Returns the command "Extract" for the menu of a row. The library finds only the keys of
-/// bindings, and Return has none.
-fn extract_item() -> PopupMenuItem {
-    PopupMenuItem::element(|_, _| {
-        let key = Keystroke {
-            key: RETURN.to_owned(),
-            ..Keystroke::default()
-        };
+/// Returns a command for the menu of a row.
+///
+/// The library shows the key of a command, but VoiceOver does not read the key. The
+/// element has the same layout, and the name contains the key.
+fn menu_item(
+    label: &'static str,
+    key: Option<Keystroke>,
+    action: impl Action + Clone,
+) -> PopupMenuItem {
+    let name = key.as_ref().map_or_else(
+        || label.to_owned(),
+        |key| format!("{label}, {}", Kbd::format(key)),
+    );
+    PopupMenuItem::element(move |_, _| {
+        let key = key.clone().map(|key| {
+            Kbd::new(key)
+                .p_0()
+                .flex_nowrap()
+                .border_0()
+                .bg(transparent_white())
+        });
         h_flex()
             .flex_1()
             .gap_3()
             .justify_between()
-            .child("Extract")
-            // The library shows the other keys in the same way.
-            .child(
-                Kbd::new(key)
-                    .p_0()
-                    .flex_nowrap()
-                    .border_0()
-                    .bg(transparent_white()),
-            )
+            .child(label)
+            .children(key)
     })
-    .accessibility_label("Extract")
-    .on_click(dispatch(Extract))
+    .accessibility_label(name)
+    .on_click(dispatch(action))
 }
 
 /// Returns the empty area of a column.
@@ -576,13 +593,49 @@ fn cell(column: Column) -> Div {
     }
 }
 
-/// Marks an item that Valise does not extract.
-fn refusal_mark(id: EntryId, reason: valise_core::Refusal, cx: &App) -> impl IntoElement + use<> {
-    let text = format!("Valise does not extract this item. {reason}.");
+/// Returns the text that VoiceOver reads after the name of a row. The states are first, and
+/// the values of the visible columns follow.
+fn describe(
+    content: &Loaded,
+    id: EntryId,
+    is_open: Option<bool>,
+    change: Option<&str>,
+    folder: Option<&str>,
+    columns: &[Column],
+) -> String {
+    let listing = &content.listing;
+    let entry = listing.entry(id);
+    let state = is_open.map(|is_open| if is_open { "Expanded" } else { "Collapsed" });
+    let states = state.into_iter().chain(change);
+    let mut parts: Vec<String> = states.map(ToOwned::to_owned).collect();
+    parts.push(listing.kind(id).to_owned());
+    parts.extend(folder.filter(|it| !it.is_empty()).map(ToOwned::to_owned));
+    let others = columns.iter().filter(|column| **column != Column::Kind);
+    parts.extend(others.filter_map(|column| {
+        let value = value(*column, id, listing)?;
+        Some(match column {
+            Column::Compressed => format!("{value} compressed"),
+            _ => value,
+        })
+    }));
+    if entry.is_encrypted {
+        parts.push(NEEDS_PASSWORD.to_owned());
+    }
+    parts.extend(entry.refusal.map(refusal_text));
+    parts.join(", ")
+}
+
+/// Tells why Valise does not extract an item.
+pub(super) fn refusal_text(reason: Refusal) -> String {
+    format!("Valise does not extract this item. {reason}.")
+}
+
+/// Marks an item that Valise does not extract. The description of the row has the reason.
+fn refusal_mark(id: EntryId, reason: Refusal, cx: &App) -> impl IntoElement + use<> {
+    let text = refusal_text(reason);
     div()
         .id(("refusal", id.index()))
         .flex_none()
-        .aria_label(text.clone())
         .child(
             Icon::new(IconName::TriangleAlert)
                 .small()
@@ -591,17 +644,21 @@ fn refusal_mark(id: EntryId, reason: valise_core::Refusal, cx: &App) -> impl Int
         .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
 }
 
-fn render_value(column: Column, id: EntryId, content: &Loaded, cx: &App) -> Div {
-    let listing = &content.listing;
+/// Returns the text of an item in a column.
+fn value(column: Column, id: EntryId, listing: &Listing) -> Option<String> {
     let entry = listing.entry(id);
-    let is_number = matches!(column, Column::Size | Column::Compressed);
-    let text = match column {
+    match column {
         Column::Name => unreachable!("the name has its own cell"),
         Column::Size => entry.size.map(format::size),
         Column::Compressed => listing.compressed(id).map(format::size),
         Column::Modified => entry.modified.map(format::day),
         Column::Kind => Some(listing.kind(id).to_owned()),
-    };
+    }
+}
+
+fn render_value(column: Column, id: EntryId, content: &Loaded, cx: &App) -> Div {
+    let is_number = matches!(column, Column::Size | Column::Compressed);
+    let text = value(column, id, &content.listing);
     cell(column)
         .when(is_number, |this| this.justify_end())
         .text_color(cx.theme().muted_foreground)

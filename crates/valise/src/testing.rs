@@ -227,6 +227,21 @@ impl<V: Render> TestWindow<V> {
             .collect()
     }
 
+    /// Checks that VoiceOver reads each text as the name, the value, or the description of an
+    /// element.
+    #[track_caller]
+    pub fn expect_spoken(&mut self, texts: &[&str]) {
+        let tree = self.accessibility_tree();
+        let nodes = tree["nodes"].as_object().unwrap().values();
+        let spoken: Vec<&str> = nodes
+            .flat_map(|node| ["label", "value", "description"].map(|key| &node["aria"][key]))
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        for text in texts {
+            assert!(spoken.contains(text), "“{text}” is not in {spoken:#?}");
+        }
+    }
+
     /// Returns the role of the element with the focus, as VoiceOver reads it.
     pub fn focused_role(&mut self) -> Option<String> {
         self.focused("role")

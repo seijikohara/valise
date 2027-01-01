@@ -262,6 +262,14 @@ impl Archive {
             .record
             .filter(|_| self.entry(source).kind != EntryKind::Folder)
             .ok_or(Error::NothingToExtract)?;
+        let is_part = self
+            .entry(source)
+            .size
+            .is_none_or(|size| size > limit as u64);
+        if let Some(password) = password.filter(|_| is_part) {
+            // The function does not reach the checksum of the file.
+            self.check_record_password(Some(record), password, control)?;
+        }
         let mut data = Vec::new();
         let reader = self.shared.volumes.reader(control);
         let mut wanted = Wanted::new([record]);
@@ -288,6 +296,48 @@ impl Archive {
         let is_complete = data.len() <= limit;
         data.truncate(limit);
         Ok(Preview { data, is_complete })
+    }
+
+    /// Checks a password with the encrypted files of the archive. The function reads only as much
+    /// data as the proof needs. An archive without encrypted files accepts all passwords.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::WrongPassword`] for a wrong password. Each file can have its own password,
+    /// so the password of one file is enough. Some RAR archives contain no proof except the
+    /// checksums of the files. The function then also returns the error for the right password if
+    /// all files within the limits of the search are damaged.
+    pub fn check_password(&self, password: &str, control: &Control) -> Result<(), Error> {
+        let smallest = self
+            .ids()
+            .filter(|id| {
+                let entry = self.entry(*id);
+                entry.is_encrypted && entry.kind == EntryKind::File
+            })
+            .min_by_key(|id| self.entry(*id).size.unwrap_or(u64::MAX));
+        let Some(id) = smallest else {
+            return Ok(());
+        };
+        if self.check_record_password(None, password, control)? {
+            return Ok(());
+        }
+        self.read(id, 0, Some(password), control).map(|_| ())
+    }
+
+    /// Checks the password of a record, or of any record without a number. Returns `false` if only
+    /// the data can tell the result.
+    fn check_record_password(
+        &self,
+        record: Option<usize>,
+        password: &str,
+        control: &Control,
+    ) -> Result<bool, Error> {
+        if password.is_empty() {
+            return Ok(false);
+        }
+        self.check_unchanged()?;
+        let decoder = &self.shared.listing.decoder;
+        decoder.check_password(self.volumes(), password, control, record)
     }
 
     /// Reads the data of all files, and collects the files with an error.

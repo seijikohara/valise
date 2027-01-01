@@ -298,3 +298,21 @@ fn a_held_return_in_the_commands_creates_no_archive(cx: &mut TestAppContext) {
     window.press("enter");
     assert!(folder.path().join("trip.zip").exists());
 }
+
+#[gpui_kit::test]
+fn voiceover_reads_the_texts_of_a_new_archive(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(ITEMS, Values::default(), cx);
+    let location = format::path(folder.path());
+    let survey = window.read(|view, _| describe(view.survey.as_ref().unwrap().as_ref().unwrap()));
+    window.expect_spoken(&["New archive", "trip", &location, "Folder", "Parts", &survey]);
+    window.expect_spoken(&["Finder tags, extended attributes, and access control lists"]);
+    // The field has the name, so the visible text beside it has no node.
+    assert!(
+        !window
+            .accessible_names("Label")
+            .contains(&"Name".to_owned())
+    );
+    window.expect_spoken(&["Name"]);
+    window.press("enter");
+    window.expect_spoken(&["The archive is ready", "trip.zip", "2 files"]);
+}

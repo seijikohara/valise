@@ -37,6 +37,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      - name: Test with RAR archives of other projects
+        env:
+          VALISE_RAR_ARCHIVES: ${{ runner.temp }}/rar-archives
+        run: |
+          script/fetch-rar-archives "$VALISE_RAR_ARCHIVES"
+          cargo test --package valise_core --locked --no-fail-fast -- --ignored
       - name: Check the documentation
         env:
           RUSTDOCFLAGS: -D warnings

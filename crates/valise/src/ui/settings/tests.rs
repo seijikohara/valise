@@ -236,3 +236,22 @@ fn the_information_about_the_app_has_links(cx: &mut TestAppContext) {
     let license = format!("{website}/blob/main/LICENSE");
     assert_eq!(window.cx.opened_url(), Some(license));
 }
+
+#[gpui_kit::test]
+fn voiceover_reads_the_texts_of_the_settings(cx: &mut TestAppContext) {
+    let mut window = open_settings(cx);
+    window.expect_spoken(&[
+        "Extract to",
+        "The items are next to the archive",
+        "Afterwards",
+        "Valise moves the archive only after a complete extraction",
+    ]);
+    window.select_page(COMPRESSION);
+    window.expect_spoken(&["Files that macOS adds, such as .DS_Store"]);
+    window.select_page(APPEARANCE);
+    window.expect_spoken(&["The size of the text in all windows", "100%"]);
+    window.select_page(FILE_TYPE_PAGE);
+    window.expect_spoken(&["A switch makes Valise the default app of the Finder"]);
+    let groups = window.accessible_names("Group");
+    assert!(groups.contains(&"Default app".to_owned()), "{groups:?}");
+}

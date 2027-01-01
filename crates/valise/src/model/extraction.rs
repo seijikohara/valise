@@ -7,8 +7,8 @@ use std::{
 
 use gpui_kit::{Context, EventEmitter, SharedString, Window};
 use valise_core::{
-    Archive, ConflictPolicy, Control, EntryId, EntryKind, Error, ExistingItem, ExtractOptions,
-    Extraction, Progress, Selection, available_space, rename_new,
+    Archive, ConflictPolicy, Control, EntryId, Error, ExistingItem, ExtractOptions, Extraction,
+    Progress, Selection, available_space, rename_new,
 };
 
 use crate::{
@@ -373,23 +373,13 @@ fn remove(item: &Path) {
     }
 }
 
-/// Checks a password with the smallest encrypted file.
+/// Checks a password with the encrypted files of an archive.
 ///
 /// # Errors
 ///
 /// Returns [`Error::WrongPassword`], or the error of the archive.
 pub fn check_password(archive: &Archive, password: &str, control: &Control) -> Result<(), Error> {
-    let smallest = archive
-        .ids()
-        .filter(|id| {
-            let entry = archive.entry(*id);
-            entry.is_encrypted && entry.kind == EntryKind::File
-        })
-        .min_by_key(|id| archive.entry(*id).size.unwrap_or(u64::MAX));
-    match smallest {
-        Some(id) => archive.read(id, 0, Some(password), control).map(|_| ()),
-        None => Ok(()),
-    }
+    archive.check_password(password, control)
 }
 
 #[cfg(test)]

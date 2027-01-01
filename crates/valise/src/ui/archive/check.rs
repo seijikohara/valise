@@ -2,10 +2,7 @@
 
 use gpui_kit::{
     AnyElement, Context, IntoElement as _, Window,
-    component::{
-        WindowExt as _,
-        notification::{Notification, NotificationType},
-    },
+    component::{WindowExt as _, notification::NotificationType},
 };
 use valise_core::{Control, Error, Progress, Verification};
 
@@ -15,6 +12,7 @@ use crate::{
     model::extraction::check_password,
     ui::{
         dialogs::{Report, report},
+        elements::notification,
         password,
         progress::progress_bar,
     },
@@ -75,12 +73,10 @@ impl ArchiveView {
     ) {
         match result {
             Ok(result) if result.is_intact() => {
-                let files = format::count(result.intact, "file");
-                let notice = Notification::new()
+                let message = format!("Valise read {}", format::count(result.intact, "file"));
+                let notice = notification("The archive has no errors", Some(message.into()))
                     .id::<CheckNotice>()
-                    .with_type(NotificationType::Success)
-                    .title("The archive has no errors")
-                    .message(format!("Valise read {files}"));
+                    .with_type(NotificationType::Success);
                 window.push_notification(notice, cx);
             }
             Ok(result) => report(damage(result, &format::name(&self.path)), window, cx),
@@ -95,11 +91,10 @@ impl ArchiveView {
             }
             Err(Error::Canceled) => {}
             Err(error) => {
-                let notice = Notification::new()
+                let reason = format::visible(&error.to_string());
+                let notice = notification("The test failed", Some(reason.into()))
                     .id::<CheckNotice>()
                     .with_type(NotificationType::Error)
-                    .title("The test failed")
-                    .message(format::visible(&error.to_string()))
                     .autohide(false);
                 window.push_notification(notice, cx);
             }

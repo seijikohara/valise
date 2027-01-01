@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    Action, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Rems, Render,
-    SharedString, Styled as _, WeakEntity, Window,
+    Action, App, AppContext as _, Context, Entity, IntoElement, Keystroke, ParentElement as _,
+    Rems, Render, SharedString, Styled as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, WindowExt as _,
         command::{Command, CommandGroup, CommandItem, CommandState},
@@ -15,7 +15,11 @@ use gpui_kit::{
     div, rems,
 };
 
-use super::{dialogs::dialog_width, elements::caption, repeats::ignore_foreign_repeats};
+use super::{
+    dialogs::dialog_width,
+    elements::{button_caption, caption, shortcut},
+    repeats::ignore_foreign_repeats,
+};
 use crate::{actions::WINDOW_CONTEXT, assets::IconName, theme::BODY};
 
 const WIDTH: f32 = 600.;
@@ -207,13 +211,7 @@ fn rank(entry: &Entry, query: &str) -> Option<u8> {
     }
 }
 
-fn row(entry: &Entry, window: &Window, cx: &App) -> impl IntoElement + use<> {
-    let binding = match &entry.run {
-        Run::Action(action) => {
-            Kbd::binding_for_action(action.as_ref(), Some(WINDOW_CONTEXT), window)
-        }
-        Run::Call(_) => None,
-    };
+fn row(entry: &Entry, shortcut: Option<Keystroke>, cx: &App) -> impl IntoElement + use<> {
     h_flex()
         .w_full()
         .min_w_0()
@@ -233,24 +231,39 @@ fn row(entry: &Entry, window: &Window, cx: &App) -> impl IntoElement + use<> {
                 .child(entry.label.clone()),
         )
         .child(
-            caption(entry.detail.clone(), cx)
+            button_caption(entry.detail.clone(), cx)
                 .flex_1()
                 .min_w_0()
                 .truncate(),
         )
-        .children(binding)
+        .children(shortcut.map(Kbd::new))
 }
 
 impl Render for Palette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this: WeakEntity<Self> = cx.weak_entity();
         let groups = self.groups().into_iter().map(|group| {
             let label = self.entries[group[0]].group.clone();
-            let items = group.into_iter().map(|index| {
+            let items = group.into_iter().enumerate().map(|(position, index)| {
                 let entry = self.entries[index].clone();
+                let shortcut = match &entry.run {
+                    Run::Action(action) => shortcut(action.as_ref(), WINDOW_CONTEXT, window),
+                    Run::Call(_) => None,
+                };
+                let keys = shortcut.as_ref().map(Kbd::format).map(SharedString::from);
+                // VoiceOver reads only the label of a row. The title of the group has no node,
+                // so the first row also names the group.
+                let texts = [
+                    Some(&entry.label),
+                    Some(&entry.detail),
+                    keys.as_ref(),
+                    (position == 0).then_some(&entry.group),
+                ];
+                let texts = texts.into_iter().flatten().map(SharedString::as_str);
+                let texts: Vec<_> = texts.filter(|text| !text.is_empty()).collect();
                 CommandItem::new()
-                    .label(entry.label.clone())
-                    .child(move |window, cx| row(&entry, window, cx))
+                    .label(texts.join(", "))
+                    .child(move |_, cx| row(&entry, shortcut.clone(), cx))
             });
             CommandGroup::new().label(label).items(items)
         });

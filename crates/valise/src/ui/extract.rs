@@ -16,7 +16,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, size,
+    px, size, text,
 };
 use valise_core::{Archive, Control, Error, OpenOptions, Selection};
 
@@ -459,7 +459,7 @@ impl ExtractView {
     }
 }
 
-/// Shows the name of an archive above its state.
+/// Shows the name of an archive above its state. VoiceOver reads the name of the row.
 fn lines(name: &str, state: impl IntoElement) -> gpui_kit::Div {
     v_flex()
         .w_full()
@@ -491,8 +491,13 @@ impl Render for ExtractView {
             .collect();
         chrome::frame(&self.focus, cx)
             .child(
-                chrome::title_bar(cx)
-                    .child(div().flex_1().text_size(BODY).font_semibold().child(title)),
+                chrome::title_bar(cx).child(
+                    div()
+                        .flex_1()
+                        .text_size(BODY)
+                        .font_semibold()
+                        .child(text!(title)),
+                ),
             )
             .child(
                 div()

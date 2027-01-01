@@ -12,14 +12,14 @@ use gpui_kit::{
         ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        notification::{Notification, NotificationType},
+        notification::NotificationType,
         popover::Popover,
         radio::{Radio, RadioGroup},
         v_flex,
     },
     div, point,
     prelude::FluentBuilder as _,
-    px,
+    px, text,
 };
 use valise_core::{Error, NameEncoding};
 
@@ -32,7 +32,7 @@ use crate::{
     theme::{BODY, scaled},
     ui::{
         dialogs::dialog_width,
-        elements::{FOCUS_RING, caption},
+        elements::{FOCUS_RING, button_caption, caption, notification},
     },
     work::Work,
 };
@@ -89,14 +89,11 @@ impl ArchiveView {
         if self.edit.changes.is_some() {
             self.shows_encodings = false;
             // The changes belong to the items of the current list.
-            let notice = Notification::new()
+            let message = "The archive has unsaved changes. Save or discard the changes, and \
+                           select the encoding again.";
+            let notice = notification("The names keep their encoding", Some(message.into()))
                 .id::<EncodingNotice>()
-                .with_type(NotificationType::Warning)
-                .title("The names keep their encoding")
-                .message(
-                    "The archive has unsaved changes. Save or discard the changes, and select the \
-                     encoding again.",
-                );
+                .with_type(NotificationType::Warning);
             window.push_notification(notice, cx);
             return;
         }
@@ -199,7 +196,7 @@ impl ArchiveView {
                                 div()
                                     .text_size(BODY)
                                     .font_semibold()
-                                    .child("Which names are correct?"),
+                                    .child(text!("Which names are correct?")),
                             )
                             .child(caption(
                                 "The archive does not tell the encoding of its names",
@@ -259,7 +256,7 @@ fn row(
         .py_1()
         .rounded(theme.radius)
         .hover(|this| this.bg(theme.list_hover))
-        .child(caption(encoding.label(), cx))
+        .child(button_caption(encoding.label(), cx))
         .child(
             h_flex()
                 .w_full()

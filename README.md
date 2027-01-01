@@ -169,10 +169,10 @@ The user guide lists [everything that Valise stores](docs/guide.md#what-valise-s
 
 ### Formats and passwords
 
-- **RAR:** Valise cannot create RAR archives. Valise also cannot open a RAR archive with a password, so extract the archive with the program that created it.
+- **RAR:** Valise cannot create RAR archives. Valise also cannot open [some old RAR archives](docs/guide.md#old-rar-archives).
 - **ZIP with strong encryption:** Valise cannot extract a ZIP archive with the strong encryption of PKZIP. Extract the archive with the program that created it.
 - **Encrypted ZIP archives from Valise:** The Finder and the Windows Explorer cannot open the archives, because Valise encrypts with AES-256. The recipient needs an app such as Valise or 7-Zip.
-- **Hidden names:** Only a 7z archive can hide the names of its files. An encrypted ZIP archive shows the names of the files and the targets of the links.
+- **Hidden names:** Valise can hide the names of the files only in a 7z archive. An encrypted ZIP archive shows the names of the files and the targets of the links.
 - **Split archives:** Valise joins only parts with the [names in the user guide](docs/guide.md#split-archives). Examples of other sets are CAB files and RAR parts that start with an `.exe` file.
 - **Number of items:** Valise opens an archive with up to 5,000,000 items and up to 250 MB of names, because the list stays in memory.
 
