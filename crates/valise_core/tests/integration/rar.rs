@@ -1,4 +1,4 @@
-//! Reads RAR archives with a password.
+//! Reads RAR archives. Most of them have a password.
 
 use std::{
     fs,
@@ -124,6 +124,46 @@ fn encrypt(files: &[File], secret: &Secret) -> Vec<File> {
         .iter()
         .map(|file| file.clone().encrypted(secret))
         .collect()
+}
+
+#[test]
+fn finds_damaged_files_without_a_password() {
+    let damaged = |archive: &Archive| {
+        let result = archive.verify(None, &Control::default()).unwrap();
+        let damaged = result.damaged.into_iter().map(|item| item.path);
+        (result.intact, damaged.collect::<Vec<_>>())
+    };
+    let (mut files, contents) = stored_files();
+    files[3] = files[3].clone().with_hash(&contents[3].1);
+    let data = archive(&files, None);
+    assert_eq!(damaged(&open_data(&data, None).unwrap()), (5, vec![]));
+    // libarchive does not notice a wrong byte in a file without a compression.
+    for file in &mut files[2..4] {
+        file.data[5] ^= 1;
+    }
+    let opened = open_data(&archive(&files, None), None).unwrap();
+    let names = ["16.bin".to_owned(), "47.bin".to_owned()];
+    assert_eq!(damaged(&opened), (3, names.to_vec()));
+
+    let mut blocks = Rar4Block::from_fixture("rar4.rar");
+    let file = blocks.iter_mut().find(|block| block.is_file()).unwrap();
+    file.data[0] ^= 1;
+    let opened = open_data(&rar4(&blocks, false), None).unwrap();
+    let names = vec!["test.txt".to_owned()];
+    assert_eq!(damaged(&opened).1, names);
+    let error = read_with(&opened, "test.txt", None).unwrap_err();
+    assert!(matches!(error, Error::Damaged { .. }), "{error}");
+}
+
+#[test]
+fn reads_the_copy_of_a_file() {
+    // The record describes the copy of a file instead of another name.
+    let mut files = File::from_fixture("rar5-hard-link.rar");
+    assert_eq!(files[1].records[..3], [0x0c, 5, 4]);
+    files[1].records[2] = 5;
+    let archive = open_data(&archive(&files, None), None).unwrap();
+    let found = extract_with_password(&archive, folder().path(), None).unwrap();
+    assert_eq!(found, extract_fixture("rar5-hard-link.rar"));
 }
 
 #[test]
@@ -581,11 +621,40 @@ fn damaged_bytes_in_an_encrypted_archive_cause_no_panic() {
     }
 }
 
-/// RAR created these archives. CI downloads them with `script/fetch-rar-archives`.
+/// The archives of `script/fetch-rar-archives`. RAR created them. CI downloads them.
+fn archives_of_other_projects() -> PathBuf {
+    std::env::var_os("VALISE_RAR_ARCHIVES").unwrap().into()
+}
+
 #[test]
 #[ignore = "needs the folder VALISE_RAR_ARCHIVES with the files of script/fetch-rar-archives"]
 fn reads_the_archives_of_other_projects() {
-    let folder = PathBuf::from(std::env::var_os("VALISE_RAR_ARCHIVES").unwrap());
+    let problem = |path: &Path| {
+        let archive = open_with(path, None).map_err(|error| error.to_string())?;
+        if let Some(damage) = archive.damage() {
+            return Err(damage.to_owned());
+        }
+        match archive.verify(None, &Control::default()) {
+            Ok(result) if result.is_intact() && result.intact > 0 => Ok(()),
+            Ok(result) => Err(format!("{result:?}")),
+            Err(error) => Err(error.to_string()),
+        }
+    };
+    let files = fs::read_dir(archives_of_other_projects().join("plain")).unwrap();
+    // Each part of a split archive opens the whole archive.
+    let mut results: Vec<(PathBuf, Result<(), String>)> = files
+        .map(|file| file.unwrap().path())
+        .map(|path| (path.clone(), problem(&path)))
+        .collect();
+    assert!(!results.is_empty());
+    results.retain(|(_, result)| result.is_err());
+    assert!(results.is_empty(), "{results:#?}");
+}
+
+#[test]
+#[ignore = "needs the folder VALISE_RAR_ARCHIVES with the files of script/fetch-rar-archives"]
+fn reads_the_encrypted_archives_of_other_projects() {
+    let folder = archives_of_other_projects();
     let path = |name: &str| folder.join(format!("{name}.rar"));
     let assert_hidden = |name: &str| {
         let error = open_with(&path(name), None).unwrap_err();

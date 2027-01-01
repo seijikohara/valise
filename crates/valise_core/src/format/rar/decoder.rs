@@ -1,4 +1,4 @@
-//! Describes an encrypted archive to libarchive, and returns the content.
+//! Describes an archive to libarchive, and returns the content.
 
 use std::{
     io::{self, Cursor, Read},
@@ -26,7 +26,7 @@ use crate::{
     volumes::Volumes,
 };
 
-/// Lists the content of an archive with a password. Returns `None` for all other files.
+/// Lists the content of an archive. Returns `None` for a file that only libarchive can read.
 pub(in crate::format) fn list(
     volumes: &Volumes,
     password: Option<&str>,
@@ -537,5 +537,55 @@ impl Check {
             return Err(Error::damaged("the checksum is wrong"));
         }
         Ok(self.concerns_password)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    /// Compares the list with the list of libarchive. Returns the first difference.
+    fn difference(path: &Path) -> Option<String> {
+        let control = Control::default();
+        let volumes = Volumes::find(path).unwrap();
+        let found = list(&volumes, None, &control).unwrap().unwrap();
+        let expected = library::list(&volumes, volumes.reader(&control), None, &control).unwrap();
+        if found.format != expected.format || found.records.len() != expected.records.len() {
+            return Some(format!("{found:?} is not equal to {expected:?}"));
+        }
+        let mut records = found.records.iter().zip(&expected.records);
+        let (found, expected) = records.find(|(found, expected)| found != expected)?;
+        Some(format!("{found:?} is not equal to {expected:?}"))
+    }
+
+    #[test]
+    fn the_list_is_equal_to_the_list_of_libarchive() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for name in [
+            "rar4.rar",
+            "rar4-unicode.rar",
+            "rar5-hard-link.rar",
+            "rar5-links.rar",
+            "rar5-solid.rar",
+            "volumes.part1.rar",
+        ] {
+            assert_eq!(difference(&folder.join(name)), None, "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the folder VALISE_RAR_ARCHIVES with the files of script/fetch-rar-archives"]
+    fn the_lists_of_other_projects_are_equal_to_the_lists_of_libarchive() {
+        let folder = PathBuf::from(std::env::var_os("VALISE_RAR_ARCHIVES").unwrap());
+        let differences: Vec<(PathBuf, String)> = std::fs::read_dir(folder.join("plain"))
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            // libarchive ignores the copies in this archive.
+            .filter(|path| !path.ends_with("rar5-dups.rar"))
+            .filter_map(|path| difference(&path).map(|difference| (path, difference)))
+            .collect();
+        assert!(differences.is_empty(), "{differences:#?}");
     }
 }

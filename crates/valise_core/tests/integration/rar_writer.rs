@@ -1,4 +1,4 @@
-//! Creates RAR archives with a password.
+//! Creates RAR archives with and without a password.
 //!
 //! The module has no compressor. It stores files, and encrypts the compressed data of the
 //! fixtures. The formats of the headers are in <https://www.rarlab.com/technote.htm> and in

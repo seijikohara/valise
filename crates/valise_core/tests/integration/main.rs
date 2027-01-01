@@ -9,7 +9,7 @@ mod disk_images;
 mod editing;
 mod extraction;
 mod metadata;
-mod rar_passwords;
+mod rar;
 mod rar_writer;
 mod reading;
 mod recovery;

@@ -248,8 +248,8 @@ struct Scan<'a, 'k> {
     is_open: bool,
 }
 
-/// Reads the headers of an archive. Returns `None` for an archive without encryption, and for a
-/// file that is not a RAR archive.
+/// Reads the headers of an archive. Returns `None` for a file that is not a RAR archive, and for a
+/// damaged archive without encryption. libarchive reads the start of such an archive itself.
 pub(super) fn scan<'a>(
     volumes: &'a Volumes,
     control: &'a Control,
@@ -285,15 +285,15 @@ pub(super) fn scan<'a>(
         }
     }
     let mut layout = scan.layout;
-    if layout.hidden.is_none() && layout.items.iter().all(|item| item.lock.is_none()) {
-        return Ok(None);
-    }
     if has_next {
         layout
             .damage
             .get_or_insert_with(|| "the next part of the archive is missing".to_owned());
     }
-    Ok(Some(layout))
+    let is_encrypted =
+        layout.hidden.is_some() || layout.items.iter().any(|item| item.lock.is_some());
+    let is_readable = is_encrypted || (layout.damage.is_none() && !layout.items.is_empty());
+    Ok(is_readable.then_some(layout))
 }
 
 /// Checks the password of an archive with encrypted names.

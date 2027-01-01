@@ -1,9 +1,14 @@
-//! Reads RAR archives with a password.
+//! Reads RAR archives.
 //!
-//! libarchive reads RAR archives, but cannot decrypt them. The module reads the headers of an
-//! encrypted archive, and decrypts them. Then it describes the same content to libarchive as an
-//! archive without encryption and without parts, and decrypts the data on demand. libarchive
-//! decompresses the data. The module does not change the way of an archive without encryption.
+//! libarchive reads RAR archives, but not all of their functions:
+//!
+//! - It cannot decrypt the headers and the data.
+//! - It does not compare the files without a compression with their checksums.
+//! - It ignores the copy of another file, and returns an empty file.
+//!
+//! The module therefore reads the headers itself. Then it describes the same content to
+//! libarchive as an archive without encryption and without parts, and decrypts the data on
+//! demand. libarchive decompresses the data.
 //!
 //! The module follows these descriptions of the formats:
 //!

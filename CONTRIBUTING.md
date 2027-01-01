@@ -71,7 +71,7 @@ A change of an archive also writes to a hidden folder, and ends with the same la
 | `resources/Info.plist` | Declares the types of archives and the services |
 | `script/bundle` | Creates and signs the app bundle |
 | `script/third-party-licenses` | Collects the licenses of the dependencies for the app bundle |
-| `script/fetch-rar-archives` | Downloads encrypted RAR archives of other projects for a test in CI |
+| `script/fetch-rar-archives` | Downloads RAR archives of other projects for the tests in CI |
 | `.github/workflows/ci.yml` | Checks each pull request and each commit on `develop` |
 | `.github/workflows/build.yml` | Tests a commit and builds the app bundle for the workflows `nightly.yml` and `release.yml` |
 | `.github/workflows/nightly.yml` | Replaces the nightly build |
@@ -89,7 +89,7 @@ A change of an archive also writes to a hidden folder, and ends with the same la
 | `valise_core/src/encoding.rs` | Detects the encoding of the names |
 | `valise_core/src/volumes.rs` | Finds and joins the parts of a split archive |
 | `valise_core/src/format` | Reads each format |
-| `valise_core/src/format/rar` | Decrypts RAR archives for libarchive |
+| `valise_core/src/format/rar` | Reads the headers of RAR archives, decrypts the data for libarchive, and compares the files with their checksums |
 | `valise_core/src/create` | Creates each format, splits archives, and checks the names for Windows |
 | `valise_core/src/edit` | Collects the changes of an archive, writes the changes to a separate file, and checks the file before the replacement |
 | `valise/src/windows.rs` | Decides which window opens for a file |
@@ -108,7 +108,7 @@ A change of an archive also writes to a hidden folder, and ends with the same la
 | The crate `zip` | ZIP |
 | The crate `sevenz-rust2` | 7z |
 | `/usr/lib/libarchive.2.dylib`, a part of macOS | All other formats |
-| The module `format/rar`, and the crates `aes`, `cbc`, `hmac`, `sha1`, `sha2`, and `blake2s_simd` | The encryption of RAR |
+| The module `format/rar`, and the crates `aes`, `cbc`, `hmac`, `sha1`, `sha2`, `flate2`, and `blake2s_simd` | The headers, the encryption, and the checksums of RAR |
 
 - **Security:** Archives are untrusted input, so security fixes for the readers are important. Valise uses the libarchive of macOS, because Apple delivers the fixes with the updates of macOS. A fix then needs no release of Valise.
 - **No header:** The SDK contains no header for libarchive. `valise_libarchive/src/ffi.rs` declares the functions that Valise uses.
