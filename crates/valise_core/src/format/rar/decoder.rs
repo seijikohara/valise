@@ -775,6 +775,16 @@ mod tests {
 
     use super::*;
 
+    /// The archives for which the list of libarchive is wrong.
+    const WRONG_LISTS: [&str; 3] = [
+        // libarchive refuses the archive because of the solid flag, although the files are empty.
+        "rar3-comment-plain.rar",
+        // libarchive ignores the copies.
+        "rar5-dups.rar",
+        // libarchive lists the ZIP archive inside the RAR archive.
+        "test_read_format_rar5_zip_in_rar.rar",
+    ];
+
     /// Compares the list with the list of libarchive. Returns the first difference.
     fn difference(path: &Path) -> Option<String> {
         let control = Control::default();
@@ -827,8 +837,7 @@ mod tests {
         let differences: Vec<(PathBuf, String)> = std::fs::read_dir(folder.join("plain"))
             .unwrap()
             .map(|file| file.unwrap().path())
-            // libarchive ignores the copies in this archive.
-            .filter(|path| !path.ends_with("rar5-dups.rar"))
+            .filter(|path| !WRONG_LISTS.iter().any(|name| path.ends_with(name)))
             .filter_map(|path| difference(&path).map(|difference| (path, difference)))
             .collect();
         assert!(differences.is_empty(), "{differences:#?}");
