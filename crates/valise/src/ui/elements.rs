@@ -47,7 +47,12 @@ const NOTIFICATION_LINE: Rems = rems(1.25);
 /// with a different ID each time.
 #[track_caller]
 pub fn readable(text: impl Into<SharedString>) -> Text {
-    Text::new(ElementId::CodeLocation(*Location::caller()), text.into())
+    let text = text.into();
+    if text.is_empty() {
+        Text::new_inaccessible(text)
+    } else {
+        Text::new(ElementId::CodeLocation(*Location::caller()), text)
+    }
 }
 
 /// Shows secondary information as a [`readable`] text.

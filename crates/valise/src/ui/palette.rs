@@ -254,10 +254,10 @@ impl Render for Palette {
                 // VoiceOver reads only the label of a row. The title of the group has no node,
                 // so the first row also names the group.
                 let texts = [
-                    (position == 0).then_some(&entry.group),
                     Some(&entry.label),
                     Some(&entry.detail),
                     keys.as_ref(),
+                    (position == 0).then_some(&entry.group),
                 ];
                 let texts = texts.into_iter().flatten().map(SharedString::as_str);
                 let texts: Vec<_> = texts.filter(|text| !text.is_empty()).collect();
