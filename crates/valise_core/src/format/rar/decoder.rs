@@ -779,11 +779,12 @@ mod tests {
     fn difference(path: &Path) -> Option<String> {
         let control = Control::default();
         let volumes = Volumes::find(path).unwrap();
-        let found = match list(&volumes, None, &control) {
-            Ok(found) => found.unwrap(),
-            Err(error) => return Some(error.to_string()),
+        let found = list(&volumes, None, &control);
+        let expected = library::list(&volumes, volumes.reader(&control), None, &control);
+        let (found, expected) = match (found, expected) {
+            (Ok(Some(found)), Ok(expected)) => (found, expected),
+            (found, expected) => return Some(format!("{found:?} is not equal to {expected:?}")),
         };
-        let expected = library::list(&volumes, volumes.reader(&control), None, &control).unwrap();
         if found.format != expected.format || found.records.len() != expected.records.len() {
             return Some(format!("{found:?} is not equal to {expected:?}"));
         }
