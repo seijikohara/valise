@@ -3,6 +3,7 @@
 use std::{
     fs,
     ops::Deref,
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
 };
 
@@ -10,9 +11,13 @@ use tempfile::TempDir;
 use valise_core::{Archive, Control, EntryKind, Error, OpenOptions, Verification};
 
 use crate::{
-    common::{extract_with_password, find, fixture, folder, noise, open, paths, read, read_with},
+    common::{
+        MODIFIED, extract, extract_with_password, find, fixture, folder, noise, open, paths, read,
+        read_with,
+    },
     rar_writer::{
-        File, RAR4_PASSWORD, Rar4Block, Secret, archive, encrypt_rar4, header, rar4, volumes,
+        File, RAR4_PASSWORD, Rar4Block, Secret, archive, encrypt_rar4, header, rar4, record,
+        volumes,
     },
 };
 
@@ -618,6 +623,350 @@ fn damaged_bytes_in_an_encrypted_archive_cause_no_panic() {
             }
             write(index, part);
         }
+    }
+}
+
+/// Returns the number of files without an error, and the paths of the damaged files.
+fn damaged(archive: &Archive, password: Option<&str>) -> (usize, Vec<String>) {
+    let result = archive.verify(password, &Control::default()).unwrap();
+    let damaged = result.damaged.into_iter().map(|item| item.path);
+    (result.intact, damaged.collect())
+}
+
+fn check_password(archive: &Archive, password: &str) -> Result<(), Error> {
+    archive.check_password(password, &Control::default())
+}
+
+/// Returns a secret without the bytes that prove the password.
+fn unproven(password: &'static str) -> Secret {
+    Secret {
+        has_check: false,
+        ..Secret::new(password)
+    }
+}
+
+#[test]
+fn a_damaged_file_does_not_reject_the_right_password() {
+    let secret = unproven("password");
+    let (solid, contents) = solid_files();
+    let good = File::stored("good.bin", &noise(20_000));
+    let mut stored = File::stored("bad.bin", &noise(20));
+    stored.data[3] ^= 1;
+    // The damaged file is the smallest one, and the first one.
+    let mut compressed = solid[0].clone().encrypted(&secret);
+    compressed.data[100..200].fill(0);
+    let bad_files = [stored.encrypted(&secret), compressed];
+    let good = good.encrypted(&secret);
+    for bad in bad_files {
+        let name = bad.name.clone();
+        let opened = open_data(&archive(&[bad, good.clone()], None), None).unwrap();
+        check_password(&opened, "password").unwrap();
+        assert_eq!(
+            damaged(&opened, Some("password")),
+            (1, vec![name.clone()]),
+            "{name}"
+        );
+        let error = read_with(&opened, &name, Some("password")).unwrap_err();
+        assert!(matches!(error, Error::Damaged { .. }), "{error}");
+        assert!(read_with(&opened, "good.bin", Some("password")).is_ok());
+        for result in [
+            check_password(&opened, "Password"),
+            verify(&opened, "Password").map(|_| ()),
+            read_with(&opened, &name, Some("Password")).map(|_| ()),
+        ] {
+            let error = result.unwrap_err();
+            assert!(matches!(error, Error::WrongPassword), "{name}: {error}");
+        }
+    }
+
+    // A later file of a solid archive needs the files before it.
+    let mut files = encrypt(&solid, &secret);
+    files[2].crc = Some(0);
+    let opened = open_data(&archive(&files, None), None).unwrap();
+    check_password(&opened, "password").unwrap();
+    let error = read_with(&opened, "test3.bin", Some("password")).unwrap_err();
+    assert!(matches!(error, Error::Damaged { .. }), "{error}");
+    let found = read_with(&opened, "test4.bin", Some("password")).unwrap();
+    assert_eq!(found, contents[3].1);
+
+    // RAR 4 never has bytes that prove the password.
+    let mut blocks = Rar4Block::from_fixture("rar4-encrypted.rar");
+    let file = blocks.iter_mut().find(|block| block.is_file()).unwrap();
+    file.data[0] ^= 1;
+    let opened = open_data(&rar4(&blocks, false), None).unwrap();
+    check_password(&opened, "12345678").unwrap();
+    assert_eq!(damaged(&opened, Some("12345678")).0, 1);
+    let error = verify(&opened, "1234567").unwrap_err();
+    assert!(matches!(error, Error::WrongPassword), "{error}");
+}
+
+#[test]
+fn the_search_for_a_proof_has_a_limit() {
+    let secret = Secret {
+        rounds: 0,
+        ..unproven("password")
+    };
+    let check = |count: usize| {
+        let mut files: Vec<File> = (0..count)
+            .map(|index| File::stored(&format!("{index}.bin"), &noise(20)))
+            .map(|file| file.encrypted(&secret))
+            .collect();
+        for file in &mut files {
+            file.crc = Some(0);
+        }
+        files.push(File::stored("good.bin", &noise(200)).encrypted(&secret));
+        let opened = open_data(&archive(&files, None), None).unwrap();
+        check_password(&opened, "password")
+    };
+    check(15).unwrap();
+    let error = check(16).unwrap_err();
+    assert!(matches!(error, Error::WrongPassword), "{error}");
+
+    let file = File::stored("a", b"data").encrypted(&secret);
+    let opened = open_data(&archive(&[file], None), None).unwrap();
+    let control = Control::default();
+    control.cancel();
+    let error = opened.check_password("password", &control).unwrap_err();
+    assert!(matches!(error, Error::Canceled), "{error}");
+}
+
+#[test]
+fn the_start_of_a_file_needs_the_right_password() {
+    let content = noise(100_000);
+    let secret = unproven("password");
+    let file = File::stored("a.bin", &content).encrypted(&secret);
+    let opened = open_data(&archive(&[file], None), None).unwrap();
+    let start = |password| {
+        let id = find(&opened, "a.bin");
+        opened.read(id, 1000, Some(password), &Control::default())
+    };
+    let error = start("Password").unwrap_err();
+    assert!(matches!(error, Error::WrongPassword), "{error}");
+    let found = start("password").unwrap();
+    assert_eq!(found.data, content[..1000]);
+    assert!(!found.is_complete);
+    let error = check_password(&opened, "Password").unwrap_err();
+    assert!(matches!(error, Error::WrongPassword), "{error}");
+}
+
+#[test]
+fn a_file_of_rar_4_can_have_another_password() {
+    let mut blocks = Rar4Block::from_fixture("rar4-encrypted.rar");
+    let plain = Rar4Block::from_fixture("rar4.rar");
+    let mut other = plain.into_iter().find(Rar4Block::is_file).unwrap();
+    other.set_encrypted(encrypt_rar4(&other.data));
+    let last = blocks.iter().rposition(Rar4Block::is_file).unwrap();
+    blocks.insert(last + 1, other);
+    let opened = open_data(&rar4(&blocks, false), None).unwrap();
+    let results = [("12345678", 2, "test.txt"), (RAR4_PASSWORD, 1, "bar.txt")];
+    for (password, intact, path) in results {
+        check_password(&opened, password).unwrap();
+        let result = verify(&opened, password).unwrap();
+        assert_eq!(result.intact, intact);
+        let item = result.damaged.iter().find(|item| item.path == path);
+        let reason = &item.unwrap().reason;
+        assert!(
+            reason.ends_with(", or the file has another password"),
+            "{reason}"
+        );
+    }
+    assert!(read_with(&opened, "test.txt", Some(RAR4_PASSWORD)).is_ok());
+}
+
+#[test]
+fn the_copy_of_a_file_is_an_independent_file() {
+    let (later, latest) = (MODIFIED + 100, MODIFIED + 200);
+    let mut files = [
+        File::stored("a.txt", b"content").with_time(MODIFIED),
+        File::link("copy.txt", 5, b"a.txt").with_time(later),
+        File::link("name.txt", 4, b"a.txt").with_time(MODIFIED),
+        // The second name of a copy belongs to the copy.
+        File::link("copy name.txt", 4, b"copy.txt").with_time(later),
+        File::link("second copy.txt", 5, b"copy.txt").with_time(latest),
+    ];
+    for (file, mode) in files.iter_mut().zip([0o644, 0o755, 0o644, 0o755, 0o600]) {
+        file.attributes = 0o100_000 | mode;
+    }
+    let secret = Secret::new("password");
+    let mut encrypted = files.to_vec();
+    encrypted[0] = encrypted[0].clone().encrypted(&secret);
+    for files in [files.to_vec(), encrypted] {
+        let opened = open_data(&archive(&files, None), None).unwrap();
+        let kind = |name| opened.entry(find(&opened, name)).kind;
+        assert_eq!(kind("copy.txt"), EntryKind::Copy);
+        assert_eq!(kind("name.txt"), EntryKind::HardLink);
+        assert_eq!(kind("copy name.txt"), EntryKind::HardLink);
+        assert_eq!(damaged(&opened, Some("password")), (1, vec![]));
+        let found = read_with(&opened, "second copy.txt", Some("password"));
+        assert_eq!(found.unwrap(), b"content");
+
+        let folder = folder();
+        extract_with_password(&opened, folder.path(), Some("password")).unwrap();
+        let file = |name: &str| {
+            let path = folder.path().join("a").join(name);
+            assert_eq!(fs::read(&path).unwrap(), b"content", "{name}");
+            let metadata = fs::metadata(path).unwrap();
+            (metadata.ino(), metadata.mtime(), metadata.mode() & 0o777)
+        };
+        let (original, copy) = (file("a.txt"), file("copy.txt"));
+        let second = file("second copy.txt");
+        assert_eq!(file("name.txt"), original);
+        assert_eq!(file("copy name.txt"), copy);
+        assert_ne!(original.0, copy.0);
+        assert!(second.0 != original.0 && second.0 != copy.0);
+        assert_eq!((original.1, original.2), (MODIFIED.into(), 0o644));
+        assert_eq!((copy.1, copy.2), (later.into(), 0o755));
+        assert_eq!((second.1, second.2), (latest.into(), 0o600));
+    }
+}
+
+#[test]
+fn the_times_of_a_link_do_not_hide_its_target() {
+    let long = "folder/".repeat(30) + "a.txt";
+    for target in ["a.txt", &long] {
+        // All times with and without nanoseconds, and the times of Windows.
+        for (flags, size) in [(0x13, 4), (0x1b, 4), (0x1f, 4), (0x0f, 4), (0x0e, 8)] {
+            let flags: u8 = flags;
+            let count = (flags & 0x0e).count_ones() as usize;
+            let mut fields = vec![flags];
+            for _ in 0..count {
+                match size {
+                    4 => fields.extend(MODIFIED.to_le_bytes()),
+                    _ => fields.extend(133_444_736_000_000_000_u64.to_le_bytes()),
+                }
+            }
+            if flags & 0x10 != 0 {
+                fields.extend([123_456_789_u32.to_le_bytes(); 4][..count].concat());
+            }
+            let time = record(3, &fields);
+            let item = |name: &str, kind| {
+                let mut file = File::link(name, kind, target.as_bytes());
+                file.records = [time.clone(), file.records].concat();
+                file
+            };
+            let files = [
+                File::stored(target, b"hello"),
+                item("hard", 4),
+                item("copy", 5),
+                item("link", 1),
+                File::stored("last", b"world"),
+            ];
+            let opened = open_data(&archive(&files, None), None).unwrap();
+            assert_eq!(opened.damage(), None);
+            let entry = |name| opened.entry(find(&opened, name));
+            assert_eq!(entry("hard").kind, EntryKind::HardLink, "{flags:#x}");
+            assert_eq!(entry("link").link_target.as_deref(), Some(target));
+            for name in ["hard", "copy", "link"] {
+                let modified = entry(name).modified.unwrap();
+                assert_eq!(modified.as_second(), i64::from(MODIFIED), "{flags:#x}");
+            }
+            let found = extract(&opened, folder().path());
+            assert!(found.unwrap().refused.is_empty());
+            for name in ["hard", "copy"] {
+                assert_eq!(read(&opened, name), b"hello");
+            }
+            assert_eq!(read(&opened, "last"), b"world");
+        }
+    }
+}
+
+#[test]
+fn a_link_without_a_readable_target_is_damaged() {
+    for kind in [1, 4, 5] {
+        let files = [
+            File::stored("a.txt", b"hello"),
+            File::link("b.txt", kind, b"\xff\xfe"),
+        ];
+        let opened = open_data(&archive(&files, None), None).unwrap();
+        let entry = opened.entry(find(&opened, "b.txt"));
+        if entry.kind == EntryKind::File {
+            assert_eq!(damaged(&opened, None), (1, vec!["b.txt".to_owned()]));
+        } else {
+            assert!(entry.refusal.is_some() || entry.link_target.is_some());
+        }
+    }
+}
+
+#[test]
+fn a_part_can_have_no_end_header() {
+    let secret = Secret::new("password");
+    let (files, contents) = stored_files();
+    let files = encrypt(&files[1..4], &secret);
+    let parts: Vec<Vec<File>> = files.into_iter().map(|file| vec![file]).collect();
+    let end = header(5, 0, &[1], &[], None);
+    let parts: Vec<Vec<u8>> = volumes(&parts, None)
+        .into_iter()
+        .map(|part| part.strip_suffix(end.as_slice()).unwrap_or(&part).to_vec())
+        .collect();
+    let opened = open_parts(&parts, None).unwrap();
+    assert_contents(&opened, "password", &contents[1..4].to_vec());
+}
+
+#[test]
+fn a_header_across_two_parts_is_damaged() {
+    const SIGNATURE: &str = "Rar!\x1a\x07\x01\0";
+    let secret = Secret::new("password");
+    // The second part starts inside the name of a file.
+    let files = [
+        File::stored("a", b"data").encrypted(&secret),
+        File::stored(&format!("b{SIGNATURE}c"), b"more").encrypted(&secret),
+    ];
+    let data = archive(&files, None);
+    let position = data
+        .windows(8)
+        .rposition(|part| part == SIGNATURE.as_bytes());
+    let (first, second) = data.split_at(position.unwrap());
+    let opened = open_parts(&[first.to_vec(), second.to_vec()], None).unwrap();
+    let damage = opened.damage().unwrap();
+    assert!(damage.contains("ends too early"), "{damage}");
+    let _ = verify(&opened, "password");
+    assert_eq!(read_with(&opened, "a", Some("password")).unwrap(), b"data");
+}
+
+#[test]
+fn reads_a_solid_group_with_an_unusual_start() {
+    let (mut files, contents) = solid_files();
+    files[0].compression |= 0x40;
+    for first in [File::stored("empty", b""), File::stored("stored", b"data")] {
+        let content = (first.name.clone(), first.data.clone());
+        let files = [&[first], files.as_slice()].concat();
+        let contents = [&[content], contents.as_slice()].concat();
+        let secret = Secret::new("password");
+        for files in [files.clone(), encrypt(&files, &secret)] {
+            let opened = open_data(&archive(&files, None), None).unwrap();
+            assert_contents(&opened, "password", &contents);
+        }
+    }
+}
+
+#[test]
+fn the_last_block_of_a_solid_file_can_be_empty() {
+    /// The flag of the last block. It is also a part of the checksum.
+    const LAST: u8 = 0x40;
+    let (mut files, contents) = solid_files();
+    for file in &mut files {
+        file.data[0] ^= LAST;
+        file.data[1] ^= LAST;
+        file.data.extend([LAST, 0x5a ^ LAST, 0]);
+    }
+    let secret = Secret::new("password");
+    for files in [files.clone(), encrypt(&files, &secret)] {
+        let opened = open_data(&archive(&files, None), None).unwrap();
+        assert_contents(&opened, "password", &contents);
+    }
+}
+
+#[test]
+fn an_empty_file_needs_no_password() {
+    for secret in secrets() {
+        let files = [
+            File::stored("empty", b"").encrypted(&secret),
+            File::stored("plain", b"data"),
+        ];
+        let opened = open_data(&archive(&files, None), None).unwrap();
+        assert!(!opened.is_encrypted());
+        assert_eq!(read_with(&opened, "empty", None).unwrap(), b"");
+        assert_eq!(damaged(&opened, None), (2, vec![]));
     }
 }
 

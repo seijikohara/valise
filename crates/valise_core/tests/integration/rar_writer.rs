@@ -150,7 +150,8 @@ pub fn header(
     [crc(&sized).to_le_bytes().as_slice(), &sized].concat()
 }
 
-fn record(kind: u64, fields: &[u8]) -> Vec<u8> {
+/// Creates an additional record of a file of RAR 5.
+pub fn record(kind: u64, fields: &[u8]) -> Vec<u8> {
     let record = [number(kind), fields.to_vec()].concat();
     [number(record.len() as u64), record].concat()
 }
@@ -162,7 +163,7 @@ pub struct File {
     pub part_flags: u64,
     flags: u64,
     pub size: u64,
-    attributes: u64,
+    pub attributes: u64,
     time: Vec<u8>,
     pub crc: Option<u32>,
     pub hash: Option<[u8; 32]>,
@@ -194,6 +195,22 @@ impl File {
             encryption: Vec::new(),
             data: content.to_vec(),
         }
+    }
+
+    /// Creates a link without data. The type 1 is a symbolic link, 4 is another name of a file,
+    /// and 5 is a copy of a file.
+    pub fn link(name: &str, kind: u8, target: &[u8]) -> Self {
+        let size = number(target.len() as u64);
+        let mut file = Self::stored(name, b"");
+        file.records = record(5, &[&[kind, 0], size.as_slice(), target].concat());
+        file
+    }
+
+    /// Sets the time of the last change in seconds.
+    pub fn with_time(mut self, time: u32) -> Self {
+        self.flags |= 2;
+        self.time = time.to_le_bytes().to_vec();
+        self
     }
 
     /// Reads the files of an archive without a password.

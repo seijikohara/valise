@@ -5,6 +5,7 @@
 //! - It cannot decrypt the headers and the data.
 //! - It does not compare the files without a compression with their checksums.
 //! - It ignores the copy of another file, and returns an empty file.
+//! - It does not read all records with more than one time or with a long target of a link.
 //!
 //! The module therefore reads the headers itself. Then it describes the same content to
 //! libarchive as an archive without encryption and without parts, and decrypts the data on
@@ -76,6 +77,8 @@ struct Item {
     is_complete: bool,
     lock: Option<Lock>,
     checksums: Checksums,
+    /// Whether libarchive did not find the target of a link. It returns an empty file instead.
+    is_lost_link: bool,
 }
 
 /// The fields of a header that libarchive needs.
@@ -121,10 +124,41 @@ impl Header {
     }
 }
 
+impl Layout {
+    /// Returns the first compressed item whose content a compressed item needs.
+    fn group_start(&self, index: usize) -> usize {
+        let items = &self.items;
+        let is_first = |index: &usize| items[*index].is_compressed() && !items[*index].is_solid;
+        let first = (0..=index).rev().find(is_first);
+        first
+            .or_else(|| (0..=index).find(|index| items[*index].is_compressed()))
+            .unwrap_or(index)
+    }
+}
+
 impl Item {
     /// Returns the size of the data in the archive.
     fn stored_size(&self) -> u64 {
         data::length(&self.data)
+    }
+
+    /// Returns whether the item has no content, so it needs no password.
+    fn is_empty(&self) -> bool {
+        self.size == 0 || self.stored_size() == 0
+    }
+
+    /// Returns whether the right content proves the password.
+    fn proves_password(&self) -> bool {
+        let has_checksum = self.checksums.crc.is_some() || self.checksums.hash.is_some();
+        self.lock.is_some() && !self.is_empty() && has_checksum && self.link().is_none()
+    }
+
+    /// Returns the type of a link of RAR 5. In RAR 4, the data is the target of a link.
+    fn link(&self) -> Option<rar5::Link> {
+        match &self.header {
+            Header::Rar4(_) => None,
+            Header::Rar5(header) => header.link,
+        }
     }
 
     /// Returns whether libarchive must decompress the item.

@@ -226,7 +226,7 @@ pub fn describe(entry: &Entry) -> (Content, String) {
         EntryKind::Folder => (Content::Other, "Folder".to_owned()),
         EntryKind::Symlink => (Content::Other, "Link".to_owned()),
         EntryKind::Special => (Content::Other, "Device".to_owned()),
-        EntryKind::File | EntryKind::HardLink => describe_name(&entry.name),
+        EntryKind::File | EntryKind::HardLink | EntryKind::Copy => describe_name(&entry.name),
     }
 }
 

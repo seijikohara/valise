@@ -203,6 +203,7 @@ A small archive can contain data that fills your disk. Two limits protect the di
 | Access control lists | Valise restores the lists together with the extended attributes. The exceptions are a downloaded archive and a drag to the Finder. |
 | Files such as `.DS_Store` | Valise leaves out the files while the metadata of the Mac is hidden. |
 | Hard links | Valise restores the links. On a volume without hard links, such as exFAT, each name gets its own copy of the file. |
+| Copies of a file in a RAR archive | Each copy is an independent file with its own time and its own permissions. |
 | Owner | The extracted files belong to you. |
 
 - **Downloaded archives:** Valise ignores the access control lists of an archive with the download mark, because a list can give access to other users.
@@ -611,6 +612,7 @@ At its next start, Valise restores the items:
 | **“…” is missing. Put all parts of the archive into the same folder, and try again** | Copy the missing part next to the other parts. Do not rename the parts. |
 | **The password is wrong. Enter another password** | Check uppercase and lowercase letters, and enter the password again. |
 | **… is damaged: …. Get a new copy of the archive** | Download or copy the archive again. In a ZIP archive, you can still extract the undamaged files. |
+| **… is damaged: …, or the file has another password. Get a new copy of the archive** | If the file has another password, close the window. Then open the archive again, and enter the password of the file. Otherwise, download or copy the archive again. |
 | **Valise cannot open an archive that RAR 2 or an earlier version encrypted. …** | Read [which RAR archives Valise cannot open](#old-rar-archives). |
 | **Valise cannot read this archive: RAR solid archive support unavailable.** | Read [which RAR archives Valise cannot open](#old-rar-archives). |
 | **Valise does not support the encryption of this archive. Extract it with the program that created it** | Use the original program, or ask the sender for a ZIP or 7z archive. |

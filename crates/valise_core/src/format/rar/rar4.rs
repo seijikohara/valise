@@ -21,6 +21,8 @@ const ARCHIVE: u8 = 0x73;
 const FILE: u8 = 0x74;
 const AUTHENTICITY: u8 = 0x76;
 const SIGNATURE: u8 = 0x79;
+/// A block with more information, such as a comment. It has the same fields as a file.
+const SERVICE: u8 = 0x7a;
 const END: u8 = 0x7b;
 
 /// The flag of a header with data after it.
@@ -47,6 +49,9 @@ const HAS_VERSION: u16 = 0x800;
 const HAS_EXTENDED_TIME: u16 = 0x1000;
 /// The flags that do not depend on the encryption, on the parts, and on the size.
 const KEPT_FLAGS: u16 = IS_SOLID | DICTIONARY | HAS_UNICODE | HAS_VERSION | HAS_EXTENDED_TIME;
+
+/// The number of bytes between the lower and the upper half of the data size in a file.
+const BETWEEN_HALVES: usize = 21;
 
 /// The method for a file without a compression.
 const STORED: u8 = 0x30;
@@ -182,10 +187,20 @@ fn parse(kind: u8, flags: u16, mut fields: &[u8]) -> Option<Block> {
     if kind == FILE {
         return parse_file(flags, fields);
     }
-    let data_size = match flags & HAS_DATA {
+    let low_data_size = match flags & HAS_DATA {
         0 => 0,
-        _ => u32::from_le_bytes(take(&mut fields)?).into(),
+        _ => u32::from_le_bytes(take(&mut fields)?),
     };
+    // The flag has another meaning in the other types.
+    let high_data_size =
+        match kind == SERVICE && flags & (HAS_DATA | IS_LARGE) == HAS_DATA | IS_LARGE {
+            true => {
+                fields.split_off(..BETWEEN_HALVES)?;
+                u32::from_le_bytes(take(&mut fields)?)
+            }
+            false => 0,
+        };
+    let data_size = join(high_data_size, low_data_size);
     Some(Block {
         data_size,
         content: match kind {
@@ -198,6 +213,11 @@ fn parse(kind: u8, flags: u16, mut fields: &[u8]) -> Option<Block> {
             _ => Content::Other,
         },
     })
+}
+
+/// Returns a number from its upper and its lower half.
+fn join(high: u32, low: u32) -> u64 {
+    u64::from(high) << 32 | u64::from(low)
 }
 
 /// Takes bytes from the start of the data.
@@ -225,7 +245,6 @@ fn parse_file(flags: u16, mut fields: &[u8]) -> Option<Block> {
         ),
         false => (0, 0),
     };
-    let join = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
     let name = fields.split_off(..usize::from(name_size))?.to_vec();
     let salt: Option<[u8; RAR4_SALT_SIZE]> = match has(HAS_SALT) {
         true => Some(take(fields)?),
@@ -276,6 +295,7 @@ fn parse_file(flags: u16, mut fields: &[u8]) -> Option<Block> {
                 is_solid: has(IS_SOLID),
                 data: Vec::new(),
                 is_complete: false,
+                is_lost_link: false,
                 lock,
                 checksums: Checksums {
                     crc: Some(crc),
@@ -294,4 +314,21 @@ fn old_encryption_error() -> Error {
          archive with the program that created it"
             .to_owned(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_block_can_have_more_than_4_gb() {
+        let fields: Vec<u8> = (0..33).collect();
+        let size = |kind, flags| parse(kind, flags, &fields).unwrap().data_size;
+        assert_eq!(size(SERVICE, HAS_DATA | IS_LARGE), 0x1c1b_1a19_0302_0100);
+        assert_eq!(size(SERVICE, HAS_DATA), 0x0302_0100);
+        assert_eq!(size(SERVICE, IS_LARGE), 0);
+        // The flag of an archive tells that it is the first part.
+        assert_eq!(size(ARCHIVE, HAS_DATA | IS_LARGE), 0x0302_0100);
+        assert!(parse(SERVICE, HAS_DATA | IS_LARGE, &fields[..28]).is_none());
+    }
 }

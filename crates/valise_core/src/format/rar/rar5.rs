@@ -51,9 +51,23 @@ const FILE_OWNER: u64 = 6;
 
 /// The only hash in a record: BLAKE2sp.
 const BLAKE2SP: u64 = 0;
-/// The types of a link: another name of a file, and a copy of a file.
+/// The types of a link: a symbolic link of Unix and of Windows, another name of a file, and a
+/// copy of a file.
+const UNIX_SYMLINK: u64 = 1;
+const WINDOWS_SYMLINK: u64 = 2;
 const HARD_LINK: u64 = 4;
 const FILE_COPY: u64 = 5;
+
+/// The flags of a record with times. The order of the times is the order of the flags.
+const IS_UNIX_TIME: u64 = 1;
+const HAS_MODIFIED: u64 = 2;
+const HAS_CREATED: u64 = 4;
+const HAS_ACCESSED: u64 = 8;
+const HAS_NANOSECONDS: u64 = 0x10;
+/// The sizes of a time of Unix and of Windows, and of its nanoseconds in bytes.
+const UNIX_TIME_SIZE: usize = 4;
+const WINDOWS_TIME_SIZE: usize = 8;
+const NANOSECONDS_SIZE: usize = 4;
 
 /// The only encryption: AES-256.
 const AES_256: u64 = 0;
@@ -73,8 +87,24 @@ pub(super) struct FileHeader {
     pub name: Vec<u8>,
     /// The additional records that libarchive knows.
     pub records: Vec<u8>,
-    /// Whether the item is a link. Its records contain the target.
-    pub is_link: bool,
+    /// The number of bytes in the records that libarchive does not count. It assumes that the
+    /// size of a target has one byte, and would read the same number of bytes after the records.
+    uncounted: usize,
+    /// The type of a link. The records contain its target.
+    pub link: Option<Link>,
+}
+
+/// The type of a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Link {
+    Symbolic,
+    /// Another name of a file.
+    Hard,
+    /// A copy of a file. libarchive ignores its type, and returns an empty file. The records
+    /// therefore describe a hard link.
+    Copy,
+    /// A type that libarchive does not support.
+    Other,
 }
 
 impl FileHeader {
@@ -95,18 +125,24 @@ impl FileHeader {
             push_number(&mut fields, number);
         }
         fields.extend(&self.name);
-        block(FILE, &fields, &self.records, Some(data_size))
+        let records = (self.records.as_slice(), self.records.len() - self.uncounted);
+        block(FILE, &fields, records, Some(data_size))
     }
 }
 
-/// Creates a header.
-fn block(kind: u64, fields: &[u8], records: &[u8], data_size: Option<u64>) -> Vec<u8> {
+/// Creates a header. The second part of `records` is their size for libarchive.
+fn block(
+    kind: u64,
+    fields: &[u8],
+    (records, records_size): (&[u8], usize),
+    data_size: Option<u64>,
+) -> Vec<u8> {
     let mut header = Vec::new();
     push_number(&mut header, kind);
     let has_records = u64::from(!records.is_empty()) * HAS_RECORDS;
     push_number(&mut header, has_records | data_size.map_or(0, |_| HAS_DATA));
     if !records.is_empty() {
-        push_number(&mut header, records.len() as u64);
+        push_number(&mut header, records_size as u64);
     }
     if let Some(data_size) = data_size {
         push_number(&mut header, data_size);
@@ -124,12 +160,12 @@ pub(super) fn start(is_solid: bool) -> Vec<u8> {
     let mut bytes = b"Rar!\x1a\x07\x01\x00".to_vec();
     let mut flags = Vec::new();
     push_number(&mut flags, u64::from(is_solid) * IS_SOLID_ARCHIVE);
-    bytes.extend(block(ARCHIVE, &flags, &[], None));
+    bytes.extend(block(ARCHIVE, &flags, (&[], 0), None));
     bytes
 }
 
 pub(super) fn end() -> Vec<u8> {
-    block(END, &[0], &[], None)
+    block(END, &[0], (&[], 0), None)
 }
 
 fn checksum(bytes: &[u8]) -> [u8; CHECKSUM_SIZE] {
@@ -284,7 +320,8 @@ fn parse_file(block_flags: u64, mut fields: &[u8], mut records: &[u8]) -> Option
         system,
         name,
         records: Vec::new(),
-        is_link: false,
+        uncounted: 0,
+        link: None,
     };
     let mut lock = None;
     let mut checksums = Checksums {
@@ -313,10 +350,22 @@ fn parse_file(block_flags: u64, mut fields: &[u8], mut records: &[u8]) -> Option
                 }
             }
             FILE_LINK => {
-                header.is_link = true;
-                push_link(&mut header.records, record, rest)?;
+                // libarchive loses the records after one that it does not understand, so the
+                // target stands first.
+                let (link, record, uncounted) = parse_link(rest)?;
+                header.link = Some(link);
+                header.uncounted += uncounted;
+                let mut records = Vec::new();
+                push_record(&mut records, &record);
+                records.append(&mut header.records);
+                header.records = records;
             }
-            FILE_TIME | FILE_VERSION | FILE_OWNER => push_record(&mut header.records, record),
+            FILE_TIME => {
+                if let Some(record) = modified_time(rest) {
+                    push_record(&mut header.records, &record);
+                }
+            }
+            FILE_VERSION | FILE_OWNER => push_record(&mut header.records, record),
             // libarchive ignores all records after an unknown one.
             _ => {}
         }
@@ -329,6 +378,7 @@ fn parse_file(block_flags: u64, mut fields: &[u8], mut records: &[u8]) -> Option
             header: Header::Rar5(header),
             data: Vec::new(),
             is_complete: false,
+            is_lost_link: false,
             lock,
             checksums,
         },
@@ -342,20 +392,62 @@ fn push_record(records: &mut Vec<u8>, record: &[u8]) {
     records.extend(record);
 }
 
-/// Appends the record of a link. libarchive ignores the copy of another file, and returns an
-/// empty file. The record describes the copy as another name of the file, so the content is
-/// right. `fields` is the record without its type.
-fn push_link(records: &mut Vec<u8>, record: &[u8], mut fields: &[u8]) -> Option<()> {
-    if number(&mut fields)? != FILE_COPY {
-        push_record(records, record);
-        return Some(());
+/// Reads the fields of a link. Returns its type, the record for libarchive, and the number of bytes
+/// that libarchive does not count.
+fn parse_link(mut fields: &[u8]) -> Option<(Link, Vec<u8>, usize)> {
+    let kind = number(&mut fields)?;
+    let flags = number(&mut fields)?;
+    let target = take_sized(&mut fields)?;
+    let (link, kind) = match kind {
+        UNIX_SYMLINK | WINDOWS_SYMLINK => (Link::Symbolic, kind),
+        HARD_LINK => (Link::Hard, kind),
+        FILE_COPY => (Link::Copy, HARD_LINK),
+        _ => (Link::Other, kind),
+    };
+    let mut record = Vec::new();
+    for field in [FILE_LINK, kind, flags] {
+        push_number(&mut record, field);
     }
-    let mut link = Vec::new();
-    push_number(&mut link, FILE_LINK);
-    push_number(&mut link, HARD_LINK);
-    link.extend(fields);
-    push_record(records, &link);
-    Some(())
+    let start = record.len();
+    push_number(&mut record, target.len() as u64);
+    let uncounted = record.len() - start - 1;
+    record.extend(target);
+    Some((link, record, uncounted))
+}
+
+/// Returns a record with only the time of the last change. libarchive expects a single number of
+/// nanoseconds for all times, and reads the other ones as the next record. `fields` is the record
+/// without its type. Returns `None` if the time is missing or invalid.
+fn modified_time(mut fields: &[u8]) -> Option<Vec<u8>> {
+    let flags = number(&mut fields)?;
+    if flags & HAS_MODIFIED == 0 {
+        return None;
+    }
+    let is_unix = flags & IS_UNIX_TIME != 0;
+    let size = match is_unix {
+        true => UNIX_TIME_SIZE,
+        false => WINDOWS_TIME_SIZE,
+    };
+    let time = fields.split_off(..size)?;
+    for flag in [HAS_CREATED, HAS_ACCESSED] {
+        if flags & flag != 0 {
+            fields.split_off(..size)?;
+        }
+    }
+    let nanoseconds = match is_unix && flags & HAS_NANOSECONDS != 0 {
+        true => fields.split_off(..NANOSECONDS_SIZE)?,
+        false => &[],
+    };
+    let mut flags = flags & IS_UNIX_TIME | HAS_MODIFIED;
+    if !nanoseconds.is_empty() {
+        flags |= HAS_NANOSECONDS;
+    }
+    let mut record = Vec::new();
+    push_number(&mut record, FILE_TIME);
+    push_number(&mut record, flags);
+    record.extend(time);
+    record.extend(nanoseconds);
+    Some(record)
 }
 
 #[cfg(test)]

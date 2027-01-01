@@ -166,8 +166,10 @@ impl ArchiveView {
     ) -> State {
         let archive = content.listing.archive().clone();
         let entry = archive.entry(id);
-        if !matches!(entry.kind, EntryKind::File | EntryKind::HardLink)
-            || viewer(&entry.name).is_none()
+        if !matches!(
+            entry.kind,
+            EntryKind::File | EntryKind::HardLink | EntryKind::Copy
+        ) || viewer(&entry.name).is_none()
         {
             return State::Empty;
         }
@@ -490,7 +492,11 @@ fn item_facts(listing: &Listing, id: EntryId) -> Facts {
     facts.extend(size.map(|size| ("Compressed", compressed(size, entry.size))));
     facts.extend(entry.modified.map(|time| ("Modified", format::date(time))));
     let target = entry.link_target.as_deref();
-    facts.extend(target.map(|target| ("Links to", format::visible(target))));
+    let label = match entry.kind {
+        EntryKind::Copy => "Copy of",
+        _ => "Links to",
+    };
+    facts.extend(target.map(|target| (label, format::visible(target))));
     facts.extend(entry.mode.map(|mode| ("Permissions", permissions(mode))));
     if entry.is_encrypted {
         facts.push(("Encryption", NEEDS_PASSWORD.to_owned()));

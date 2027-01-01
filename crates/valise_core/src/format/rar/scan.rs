@@ -25,6 +25,12 @@ const RAR5_SIGNATURE: &[u8] = b"Rar!\x1a\x07\x01\x00";
 const PROGRAMS: [&[u8]; 2] = [b"MZ", b"\x7fELF"];
 /// The largest size of a program before an archive in bytes.
 const LONGEST_PROGRAM: u64 = 1 << 20;
+/// The largest number of signatures that the module examines in a program. Each one can lead to
+/// a header of 2 MB, so a malicious program with many signatures would need too much time.
+const MAXIMUM_SIGNATURES: usize = 64;
+
+/// The reason for a header or for data across the end of a part.
+const ENDS_TOO_EARLY: &str = "the archive ends too early";
 
 /// A header, and the size of the data after it.
 pub(super) struct Block {
@@ -85,12 +91,12 @@ impl HeaderBytes<'_> {
 struct HeaderReader<'a, 'k> {
     volumes: &'a Volumes,
     control: &'a Control,
-    keys: &'k mut Keys<'a>,
+    keys: &'k Keys<'a>,
     reader: BufReader<VolumeReader>,
 }
 
 impl<'a, 'k> HeaderReader<'a, 'k> {
-    fn new(volumes: &'a Volumes, control: &'a Control, keys: &'k mut Keys<'a>) -> Self {
+    fn new(volumes: &'a Volumes, control: &'a Control, keys: &'k Keys<'a>) -> Self {
         Self {
             volumes,
             control,
@@ -184,11 +190,11 @@ impl<'a, 'k> HeaderReader<'a, 'k> {
         }
         let program = self.read_start(0, LONGEST_PROGRAM + RAR5_SIGNATURE.len() as u64)?;
         // The program itself can contain the signature, too.
-        for offset in 0..program.len() {
-            let Some((version, length)) = signature(&program[offset..]) else {
-                continue;
-            };
-            let position = offset as u64 + length;
+        let found = (0..program.len()).filter_map(|offset| {
+            let (version, length) = signature(&program[offset..])?;
+            Some((version, offset as u64 + length))
+        });
+        for (version, position) in found.take(MAXIMUM_SIGNATURES) {
             match self.read(version, position, None) {
                 Ok((block, _)) => match block.content {
                     Content::Archive { .. } | Content::Encryption(_) | Content::Unsupported(_) => {
@@ -205,23 +211,20 @@ impl<'a, 'k> HeaderReader<'a, 'k> {
 
     /// Returns the positions of the headers in each part of the archive.
     fn parts(&mut self, version: Version, first: u64) -> Result<Vec<Range<u64>>, Error> {
-        let mut starts = vec![first];
+        let mut parts = Vec::new();
+        let mut position = first;
         for start in self.volumes.starts().into_iter().skip(1) {
             let bytes = self.read_start(start, RAR5_SIGNATURE.len() as u64)?;
             // A program can also split a file without a new signature in each part.
             if let Some((found, length)) = signature(&bytes)
                 && found == version
             {
-                starts.push(start + length);
+                parts.push(position..start);
+                position = start + length;
             }
         }
-        let ends = starts[1..].iter().copied().chain([self.volumes.length()]);
-        Ok(starts
-            .iter()
-            .copied()
-            .zip(ends)
-            .map(|(a, b)| a..b)
-            .collect())
+        parts.push(position..self.volumes.length());
+        Ok(parts)
     }
 }
 
@@ -253,7 +256,7 @@ struct Scan<'a, 'k> {
 pub(super) fn scan<'a>(
     volumes: &'a Volumes,
     control: &'a Control,
-    keys: &mut Keys<'a>,
+    keys: &Keys<'a>,
 ) -> Result<Option<Layout>, Error> {
     let mut headers = HeaderReader::new(volumes, control, keys);
     let Some((version, first)) = headers.find_start()? else {
@@ -300,7 +303,7 @@ pub(super) fn scan<'a>(
 pub(super) fn check_password<'a>(
     volumes: &'a Volumes,
     control: &'a Control,
-    keys: &mut Keys<'a>,
+    keys: &Keys<'a>,
     version: Version,
     hidden: &HiddenHeader,
 ) -> Result<(), Error> {
@@ -344,6 +347,9 @@ impl Scan<'_, '_> {
                 }
                 _ => result?,
             };
+            if next > part.end {
+                return Err(Error::damaged(ENDS_TOO_EARLY));
+            }
             hidden = match block.content {
                 Content::Archive { hides_names: true } => Some(HiddenHeader {
                     position: next,
@@ -365,7 +371,7 @@ impl Scan<'_, '_> {
             position = next
                 .checked_add(block.data_size)
                 .filter(|position| *position <= part.end)
-                .ok_or_else(|| Error::damaged("the archive ends too early"))?;
+                .ok_or_else(|| Error::damaged(ENDS_TOO_EARLY))?;
         }
         Ok(false)
     }

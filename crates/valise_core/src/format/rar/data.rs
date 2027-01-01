@@ -37,28 +37,38 @@ impl Source {
     }
 }
 
+/// The key and the first value of CBC for encrypted data.
+pub(super) type Unlocked = (Rc<Key>, Iv);
+
 /// The data of an item. A split archive contains it in several parts, and the encryption
 /// continues from one part to the next.
 #[derive(Clone)]
 pub(super) struct ItemData<'a> {
     source: Source,
     parts: &'a [Range<u64>],
-    /// The key and the first value of CBC for encrypted data.
-    lock: Option<(Rc<Key>, Iv)>,
+    /// The position after each part in the data of the item. An item can have many parts, so a
+    /// read finds its part with a binary search.
+    ends: Rc<[u64]>,
+    lock: Option<Unlocked>,
 }
 
 impl<'a> ItemData<'a> {
-    pub fn new(source: Source, parts: &'a [Range<u64>], lock: Option<(Rc<Key>, Iv)>) -> Self {
+    pub fn new(source: Source, parts: &'a [Range<u64>], lock: Option<Unlocked>) -> Self {
+        let ends = parts.iter().scan(0, |end, part| {
+            *end += part.end - part.start;
+            Some(*end)
+        });
         Self {
             source,
             parts,
+            ends: ends.collect(),
             lock,
         }
     }
 
     /// Returns the size of the data with the padding of the encryption.
     pub fn length(&self) -> u64 {
-        length(self.parts)
+        self.ends.last().copied().unwrap_or_default()
     }
 
     /// Reads from the start to the end.
@@ -74,18 +84,13 @@ impl<'a> ItemData<'a> {
 
     /// Reads stored bytes until the buffer is full or the data ends.
     fn read_stored(&self, mut offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let first = self.ends.partition_point(|end| *end <= offset);
         let mut count = 0;
-        for part in self.parts {
-            let length = part.end - part.start;
-            if offset >= length {
-                offset -= length;
-                continue;
-            }
+        for (part, end) in self.parts[first..].iter().zip(&self.ends[first..]) {
+            let length = end - offset;
             let rest = &mut buffer[count..];
-            let limit = usize::try_from(length - offset).map_or(rest.len(), |n| n.min(rest.len()));
-            let found = self
-                .source
-                .read_at(part.start + offset, &mut rest[..limit])?;
+            let limit = usize::try_from(length).map_or(rest.len(), |n| n.min(rest.len()));
+            let found = self.source.read_at(part.end - length, &mut rest[..limit])?;
             count += found;
             if found < limit {
                 return Err(io::ErrorKind::UnexpectedEof.into());
@@ -93,7 +98,7 @@ impl<'a> ItemData<'a> {
             if count == buffer.len() {
                 break;
             }
-            offset = 0;
+            offset = *end;
         }
         Ok(count)
     }

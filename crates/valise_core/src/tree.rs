@@ -41,6 +41,8 @@ pub enum EntryKind {
     Symlink,
     /// Another name of a file in the same archive.
     HardLink,
+    /// A copy of a file in the same archive. The archive contains the data only once.
+    Copy,
     /// A device, a pipe, or a socket.
     Special,
 }
@@ -72,16 +74,19 @@ pub struct Entry {
     pub mode: Option<u16>,
     /// Whether the content needs a password.
     pub is_encrypted: bool,
-    /// The target of a link. Some formats store it as encrypted or compressed data.
-    /// The target is `None` in this case.
+    /// The target of a link, or the original of a copy. Some formats store the target as
+    /// encrypted or compressed data. The target is `None` in this case.
     pub link_target: Option<String>,
     /// The reason why Valise does not extract the item.
     pub refusal: Option<Refusal>,
     /// The number of the record in the archive. A folder without a record exists
     /// only in the paths of its content.
     pub(crate) record: Option<usize>,
-    /// The item with the data of a hard link.
+    /// The item with the data of a hard link or of a copy.
     pub(crate) original: Option<EntryId>,
+    /// The record of the copy that the item belongs to. Only the items with the same value are
+    /// names of the same file, because a copy does not share the file of its original.
+    pub(crate) copy: Option<usize>,
     /// See [`Record::is_apple_double`].
     pub(crate) is_apple_double: Option<bool>,
     /// Whether the folder is "`__MACOSX`" or a folder in it, and contains only metadata.
@@ -105,6 +110,7 @@ impl Entry {
             refusal: None,
             record: None,
             original: None,
+            copy: None,
             is_apple_double: None,
             is_metadata_folder: false,
         }
@@ -201,6 +207,8 @@ pub(crate) enum RecordKind {
     Folder,
     Symlink(Option<RawName>),
     HardLink(RawName),
+    /// A file with the data of another one.
+    Copy(RawName),
     Special,
 }
 
@@ -231,6 +239,11 @@ pub(crate) struct Tree {
     pub owners: Vec<Option<EntryId>>,
 }
 
+/// Returns whether another item has the data of an item.
+fn has_original(kind: EntryKind) -> bool {
+    matches!(kind, EntryKind::HardLink | EntryKind::Copy)
+}
+
 /// The first number for an item with the name of another one.
 const FIRST_NUMBER: usize = 2;
 
@@ -248,8 +261,8 @@ struct Builder<'a> {
     equal_names: HashMap<Place, usize>,
     /// Finds the items with equal names by the bytes of their paths.
     raw_paths: HashMap<(Place, Box<[u8]>), EntryId>,
-    /// The file that each hard link shares. The number is the first record of the
-    /// file.
+    /// The file with the data of each hard link and of each copy. The number is the first
+    /// record of the file.
     links: HashMap<EntryId, usize>,
     /// The files with hard links by their first record.
     shared: HashMap<usize, SharedFile>,
@@ -385,6 +398,7 @@ impl Builder<'_> {
             RecordKind::File | RecordKind::Folder => (EntryKind::File, None),
             RecordKind::Symlink(name) => (EntryKind::Symlink, name.as_ref().and_then(target)),
             RecordKind::HardLink(name) => (EntryKind::HardLink, target(name)),
+            RecordKind::Copy(name) => (EntryKind::Copy, target(name)),
             RecordKind::Special => (EntryKind::Special, None),
         };
         let is_long = |target: &String| target.len() > LONGEST_PATH;
@@ -414,7 +428,7 @@ impl Builder<'_> {
         });
         match position {
             Ok(None) => None,
-            Ok(Some((name, parent))) if kind == EntryKind::HardLink => {
+            Ok(Some((name, parent))) if has_original(kind) => {
                 Some(self.insert_hard_link(entry, name, parent, &path))
             }
             Ok(Some((name, parent))) => Some(self.insert(entry, name, parent, &path)),
@@ -545,8 +559,8 @@ impl Builder<'_> {
         id
     }
 
-    /// Adds a hard link, and notes which file it shares. A later record with the path
-    /// of the file does not change the link.
+    /// Adds a hard link or a copy, and notes which file has its data. A later record with the
+    /// path of the file does not change the link.
     fn insert_hard_link(
         &mut self,
         entry: Entry,
@@ -574,7 +588,11 @@ impl Builder<'_> {
         {
             return target;
         }
-        let id = self.insert(entry, name, parent, path);
+        let copy = match entry.kind {
+            EntryKind::Copy => entry.record,
+            _ => target.and_then(|id| self.tree.get(id).copy),
+        };
+        let id = self.insert(Entry { copy, ..entry }, name, parent, path);
         match file {
             Some(file) => self.links.insert(id, file),
             None => self.links.remove(&id),
@@ -582,7 +600,7 @@ impl Builder<'_> {
         id
     }
 
-    /// Finds the data of each hard link.
+    /// Finds the data of each hard link and of each copy.
     fn connect_hard_links(&mut self) {
         for (file, shared) in &mut self.shared {
             let owner = shared.owner.map(|id| &mut self.tree.entries[id.index()]);
@@ -593,7 +611,7 @@ impl Builder<'_> {
         }
         for id in self.tree.ids() {
             let entry = self.tree.get(id);
-            if entry.kind != EntryKind::HardLink || entry.refusal.is_some() {
+            if !has_original(entry.kind) || entry.refusal.is_some() {
                 continue;
             }
             let original = match self
@@ -622,7 +640,7 @@ impl Builder<'_> {
                             ..
                         } => Ok(target),
                         Entry {
-                            kind: EntryKind::HardLink,
+                            kind: EntryKind::HardLink | EntryKind::Copy,
                             original: Some(original),
                             ..
                         } => Ok(*original),
@@ -683,10 +701,10 @@ impl Builder<'_> {
         Ok(())
     }
 
-    /// Returns the path in the record of a hard link.
+    /// Returns the path in the record of a hard link or of a copy.
     fn raw_target(&self, link: Option<usize>) -> Option<&RawName> {
         match &self.records[link?].kind {
-            RecordKind::HardLink(target) => Some(target),
+            RecordKind::HardLink(target) | RecordKind::Copy(target) => Some(target),
             _ => None,
         }
     }
@@ -696,7 +714,7 @@ impl Builder<'_> {
         target.is_some_and(|target| target == self.raw_path(link))
     }
 
-    /// Finds the item that a hard link names.
+    /// Finds the item that a hard link or a copy names.
     fn target(&self, link: Option<usize>) -> Result<EntryId, Refusal> {
         let raw = self.raw_target(link).ok_or(Refusal::MissingTarget)?;
         let path = raw.decode(self.encoding);
@@ -922,6 +940,45 @@ mod tests {
         assert_eq!(get("missing").refusal, Some(Refusal::MissingTarget));
         assert_eq!(get("outside").refusal, Some(Refusal::ParentFolder));
         assert_eq!(get("through").refusal, Some(Refusal::MissingTarget));
+    }
+
+    #[test]
+    fn a_copy_shares_only_the_data() {
+        let copy = |name: &str, target: &str| {
+            record(name, RecordKind::Copy(RawName::Unicode(target.to_owned())))
+        };
+        let tree = new_tree(&[
+            file("a"),
+            hard_link("b", "a"),
+            copy("c", "b"),
+            hard_link("d", "c"),
+            copy("e", "d"),
+            copy("missing", "f"),
+            copy("early", "late"),
+            file("late"),
+        ]);
+        let items: Vec<_> = tree
+            .entries
+            .iter()
+            .map(|entry| {
+                let original = entry.original.map(|id| tree.get(id).name.as_str());
+                (entry.name.as_str(), entry.kind, original, entry.copy)
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("a", EntryKind::File, None, None),
+                ("b", EntryKind::HardLink, Some("a"), None),
+                ("c", EntryKind::Copy, Some("a"), Some(2)),
+                ("d", EntryKind::HardLink, Some("a"), Some(2)),
+                ("e", EntryKind::Copy, Some("a"), Some(4)),
+                ("missing", EntryKind::Copy, None, Some(5)),
+                ("early", EntryKind::Copy, Some("late"), Some(6)),
+                ("late", EntryKind::File, None, None),
+            ]
+        );
+        assert_eq!(tree.entries[5].refusal, Some(Refusal::MissingTarget));
     }
 
     #[test]

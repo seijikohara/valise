@@ -1,6 +1,7 @@
 //! Describes an archive to libarchive, and returns the content.
 
 use std::{
+    cell::Cell,
     io::{self, Cursor, Read},
     rc::Rc,
 };
@@ -11,9 +12,10 @@ use valise_libarchive::Reader;
 
 use super::{
     Header, Item, Layout, Version,
-    data::{ItemData, ItemReader, Source},
+    data::{ItemData, ItemReader, Source, Unlocked},
     keys::{BLOCK_SIZE, Key, Keys},
-    rar4, rar5,
+    rar4,
+    rar5::{self, Link},
     scan::{check_password, scan},
 };
 use crate::{
@@ -23,8 +25,15 @@ use crate::{
         error_reason, library,
     },
     tree::RecordKind,
-    volumes::Volumes,
+    volumes::{VolumeReader, Volumes},
 };
+
+/// The limits of the search for a file that proves a password: The number of files, and their
+/// size in bytes. A wrong password does not lead to the decryption of a large archive.
+const PROOF_FILES: usize = 16;
+const PROOF_SIZE: u64 = 64 << 20;
+/// The size of the buffer for the content of these files in bytes.
+const PROOF_BUFFER_SIZE: usize = 64 * 1024;
 
 /// Lists the content of an archive. Returns `None` for a file that only libarchive can read.
 pub(in crate::format) fn list(
@@ -32,10 +41,19 @@ pub(in crate::format) fn list(
     password: Option<&str>,
     control: &Control,
 ) -> Result<Option<Listing>, Error> {
-    let Some(mut layout) = scan(volumes, control, &mut Keys::new(password, control))? else {
+    let Some(mut layout) = scan(volumes, control, &Keys::new(password, control))? else {
         return Ok(None);
     };
-    let (list, damage) = read_list(&layout, volumes, control)?;
+    let (mut list, damage) = read_list(&layout, volumes, control)?;
+    for (item, record) in layout.items.iter_mut().zip(&mut list.records) {
+        let Some(link) = item.link() else {
+            continue;
+        };
+        item.is_lost_link = link != Link::Other && record.kind == RecordKind::File;
+        if let (Link::Copy, RecordKind::HardLink(target)) = (link, &mut record.kind) {
+            record.kind = RecordKind::Copy(target.clone());
+        }
+    }
     let damage = damage.or(layout.damage.take());
     if let Some(reason) = damage.as_ref().filter(|_| list.records.is_empty()) {
         return Err(Error::damaged(reason));
@@ -61,6 +79,7 @@ fn read_list(
     let members = layout.items.iter().map(move |item| Member {
         item,
         data: has_plain_target(item).then(|| ItemData::new(source.clone(), &item.data, None)),
+        is_first: false,
         is_last: false,
     });
     let archive = PlainArchive::new(layout.version, false, members);
@@ -77,7 +96,7 @@ fn read_list(
             Err(error) => return Err(error),
         };
         let mut record = library::to_record(header, &reader.format_name());
-        record.is_encrypted = item.lock.is_some() && item.stored_size() > 0;
+        record.is_encrypted = item.lock.is_some() && !item.is_empty();
         if is_rar4_symlink(item) && !has_plain_target(item) {
             record.kind = RecordKind::Symlink(None);
         }
@@ -106,6 +125,9 @@ struct Member<'a> {
     item: &'a Item,
     /// The data that libarchive needs. Without it, the archive contains only the header.
     data: Option<ItemData<'a>>,
+    /// Whether the item needs no content of an earlier item. An archive can declare that the
+    /// first compressed item needs some.
+    is_first: bool,
     /// Whether libarchive reads no item after this one.
     is_last: bool,
 }
@@ -146,9 +168,10 @@ impl<'a, I: Iterator<Item = Member<'a>>> PlainArchive<'a, I> {
         let Member {
             item,
             data,
+            is_first,
             is_last,
         } = member;
-        let has_data = data.is_some();
+        let is_independent = is_first || data.is_none();
         let mut length = 0;
         if let Some(data) = data {
             length = data.length();
@@ -161,7 +184,7 @@ impl<'a, I: Iterator<Item = Member<'a>>> PlainArchive<'a, I> {
         }
         self.bytes = Cursor::new(match &item.header {
             Header::Rar4(header) => header.to_bytes(item.size, length, !has_plain_target(item)),
-            Header::Rar5(header) => header.to_bytes(item.size, length, !has_data),
+            Header::Rar5(header) => header.to_bytes(item.size, length, is_independent),
         });
         Ok(true)
     }
@@ -212,20 +235,9 @@ impl Decoder for RarDecoder {
             ..
         } = request;
         let layout = &self.layout;
-        let mut keys = Keys::new(password, control);
         // The password can differ from the one that opened the list.
-        if let Some(hidden) = &layout.hidden {
-            check_password(volumes, control, &mut keys, layout.version, hidden)?;
-        }
-        let mut session = Session {
-            layout,
-            volumes,
-            control,
-            source: Source::new(reader),
-            keys,
-            is_proven: layout.hidden.is_some(),
-            group: None,
-        };
+        let password = Password::new(layout, volumes, password, control)?;
+        let mut session = Session::new(&password, reader);
         for index in 0..layout.items.len() {
             if wanted.is_empty() {
                 break;
@@ -235,13 +247,8 @@ impl Decoder for RarDecoder {
             }
             control.check()?;
             wanted.take(index);
-            let mut is_right = false;
             let flow = match session.open(index, wanted) {
-                Ok(mut content) => {
-                    let flow = each(index, &mut |buffer| content.read(buffer))?;
-                    is_right = content.proves_password;
-                    flow
-                }
+                Ok(mut content) => each(index, &mut |buffer| content.read(buffer))?,
                 Err(error) => {
                     let mut error = Some(error);
                     each(index, &mut |_| match error.take() {
@@ -250,25 +257,178 @@ impl Decoder for RarDecoder {
                     })?
                 }
             };
-            session.is_proven |= is_right;
             if flow == Flow::Stop {
                 break;
             }
         }
         Ok(())
     }
+
+    fn check_password(
+        &self,
+        volumes: &Volumes,
+        password: &str,
+        control: &Control,
+        record: usize,
+    ) -> Result<bool, Error> {
+        let password = Password::new(&self.layout, volumes, Some(password), control)?;
+        if password.is_certain(record)? || password.is_proven(None)? {
+            Ok(true)
+        } else {
+            Err(Error::WrongPassword)
+        }
+    }
 }
 
-/// Reads the content of several items.
-struct Session<'a> {
+/// The password of an operation, and what the archive tells about it.
+struct Password<'a> {
     layout: &'a Layout,
     volumes: &'a Volumes,
     control: &'a Control,
-    source: Source,
     keys: Keys<'a>,
-    /// Whether the password is right. A wrong password results in invalid data, so all errors
-    /// before the proof concern the password.
-    is_proven: bool,
+    /// Whether the content of a file proved the password. `None` means that no search for such a
+    /// file occurred.
+    is_proven: Cell<Option<bool>>,
+}
+
+impl<'a> Password<'a> {
+    /// Fails if the names are encrypted, and the password does not match.
+    fn new(
+        layout: &'a Layout,
+        volumes: &'a Volumes,
+        password: Option<&'a str>,
+        control: &'a Control,
+    ) -> Result<Self, Error> {
+        let keys = Keys::new(password, control);
+        if let Some(hidden) = &layout.hidden {
+            check_password(volumes, control, &keys, layout.version, hidden)?;
+        }
+        Ok(Self {
+            layout,
+            volumes,
+            control,
+            keys,
+            is_proven: Cell::new(None),
+        })
+    }
+
+    /// Returns the key and the first value of CBC for an item, and whether the headers prove
+    /// that the password is right.
+    fn unlock(&self, item: &Item) -> Result<(Option<Unlocked>, bool), Error> {
+        let Some(lock) = &item.lock else {
+            return Ok((None, true));
+        };
+        let (key, is_certain) = self.keys.get(&lock.parameters)?;
+        let iv = lock.iv.or(key.iv).unwrap_or_default();
+        Ok((Some((key, iv)), is_certain || self.layout.hidden.is_some()))
+    }
+
+    /// Returns whether the headers prove the password of an item, and of all items whose content
+    /// it needs.
+    fn is_certain(&self, index: usize) -> Result<bool, Error> {
+        let items = &self.layout.items;
+        let first = match items[index].is_compressed() {
+            true => self.layout.group_start(index),
+            false => index,
+        };
+        for (number, item) in (first..).zip(&items[first..=index]) {
+            self.control.check()?;
+            if (number == index || item.is_compressed()) && !self.unlock(item)?.1 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Returns whether the content of a file proves the password. Reads files until the first one
+    /// with the right checksum. `failed` is a file that the caller read without success.
+    fn is_proven(&self, failed: Option<usize>) -> Result<bool, Error> {
+        if let Some(is_proven) = self.is_proven.get() {
+            return Ok(is_proven);
+        }
+        // An error during the search must not start another one.
+        self.is_proven.set(Some(false));
+        let mut buffer = vec![0; PROOF_BUFFER_SIZE];
+        for index in self.candidates(failed) {
+            let mut session = Session::new(self, self.volumes.reader(self.control));
+            let result = session
+                .open(index, &Wanted::new([]))
+                .and_then(|mut content| {
+                    while content.read(&mut buffer)? > 0 {
+                        self.control.check()?;
+                    }
+                    Ok(())
+                });
+            match result {
+                Ok(()) | Err(Error::Damaged { .. } | Error::Unsupported(_)) => {}
+                // A file can have its own password.
+                Err(Error::WrongPassword) => {}
+                Err(error) => return Err(error),
+            }
+            if self.is_proven.get() == Some(true) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Returns the files that can prove the password within the limits of the search. The first
+    /// ones need the least data.
+    fn candidates(&self, failed: Option<usize>) -> Vec<usize> {
+        let mut found = Vec::new();
+        let mut group_size = 0_u64;
+        for (index, item) in self.layout.items.iter().enumerate() {
+            let mut size = item.size.max(item.stored_size());
+            if item.is_compressed() {
+                // The decompression starts with the first item of the group.
+                group_size = if item.is_solid { group_size } else { 0 }.saturating_add(size);
+                size = group_size;
+            }
+            if item.proves_password() && item.is_complete && Some(index) != failed {
+                found.push((size, index));
+            }
+        }
+        found.sort_unstable();
+        // Without a failed file, the smallest file is the only way to check the password. Its
+        // size is no reason to call a right password wrong.
+        let mut rest = match (failed, found.first()) {
+            (None, Some((smallest, _))) => PROOF_SIZE.max(*smallest),
+            _ => PROOF_SIZE,
+        };
+        let is_in_limit = |(size, _): &(u64, usize)| {
+            let free = rest.checked_sub(*size);
+            rest = free.unwrap_or_default();
+            free.is_some()
+        };
+        let found = found.into_iter().take(PROOF_FILES).take_while(is_in_limit);
+        found.map(|(_, index)| index).collect()
+    }
+
+    /// Turns an error about the data of an item into an error about the password if the password
+    /// can be wrong. A wrong password results in invalid data.
+    fn explain(&self, error: Error, index: usize, is_certain: bool) -> Error {
+        let reason = match (&error, self.layout.version) {
+            _ if is_certain => return error,
+            (Error::Damaged { reason, .. }, _) => reason.trim_end_matches('.'),
+            // RAR uses only the functions of RAR 5 that libarchive supports. Random data seems
+            // to use other ones.
+            (Error::Unsupported(_), Version::Rar5) => "the compressed data is invalid",
+            // libarchive does not support some functions of RAR 4. Random data seldom uses them.
+            _ => return error,
+        };
+        match self.is_proven(Some(index)) {
+            // Each file can have its own password, and nothing proves the one of this file.
+            Ok(true) => Error::damaged(format!("{reason}, or the file has another password")),
+            Ok(false) => Error::WrongPassword,
+            Err(error) => error,
+        }
+    }
+}
+
+/// Reads the content of several items.
+struct Session<'s, 'a> {
+    password: &'s Password<'a>,
+    source: Source,
     group: Option<Group<'a>>,
 }
 
@@ -282,8 +442,8 @@ struct Group<'a> {
     reached: usize,
     /// Whether libarchive cannot continue after an error.
     is_broken: bool,
-    /// Whether the archive has an encrypted member, but no value that proves its password.
-    has_unproven_password: bool,
+    /// Whether the headers prove the passwords of all members.
+    is_certain: bool,
 }
 
 impl Group<'_> {
@@ -295,17 +455,13 @@ impl Group<'_> {
 
 /// The content of an item.
 struct Content<'s, 'a> {
+    index: usize,
     source: ContentSource<'s, 'a>,
-    version: Version,
-    /// Turns an error of libarchive into an error of this crate.
-    volumes: &'a Volumes,
-    control: &'a Control,
+    password: &'s Password<'a>,
+    /// Whether the headers prove the password.
+    is_certain: bool,
     /// The comparison with the size and the checksums. It is `None` after the end.
     check: Option<Check>,
-    /// Whether an error means that the password is wrong.
-    doubts_password: bool,
-    /// Whether the content proved the password.
-    proves_password: bool,
 }
 
 enum ContentSource<'s, 'a> {
@@ -314,7 +470,15 @@ enum ContentSource<'s, 'a> {
     Compressed(&'s mut Group<'a>),
 }
 
-impl<'a> Session<'a> {
+impl<'p, 'a> Session<'p, 'a> {
+    fn new(password: &'p Password<'a>, reader: VolumeReader) -> Self {
+        Self {
+            password,
+            source: Source::new(reader),
+            group: None,
+        }
+    }
+
     /// Returns whether an error in an earlier item prevents that libarchive reaches an item.
     fn is_unreachable(&self, index: usize) -> bool {
         self.group
@@ -324,66 +488,66 @@ impl<'a> Session<'a> {
 
     /// Starts to read an item. `wanted` contains the items that the caller needs later.
     fn open(&mut self, index: usize, wanted: &Wanted) -> Result<Content<'_, 'a>, Error> {
-        let item = &self.layout.items[index];
-        let (volumes, control, is_proven) = (self.volumes, self.control, self.is_proven);
-        let version = self.layout.version;
-        let stored_size = item.stored_size();
+        let password = self.password;
+        let item = &password.layout.items[index];
+        if item.is_lost_link {
+            return Err(Error::damaged("the target of the link is invalid"));
+        }
         if !item.is_complete {
             return Err(Error::damaged("the archive does not contain all data"));
         }
-        if item.lock.is_some() && !stored_size.is_multiple_of(BLOCK_SIZE as u64) {
+        // The target of a link in RAR 5 is a part of the header.
+        let has_check = item.link().is_none();
+        if item.is_empty() {
+            return Ok(Content {
+                index,
+                source: ContentSource::Empty,
+                password,
+                is_certain: true,
+                check: has_check.then(|| Check::new(item, None)),
+            });
+        }
+        if item.lock.is_some() && !item.stored_size().is_multiple_of(BLOCK_SIZE as u64) {
             return Err(Error::damaged("the size of the encrypted data is invalid"));
         }
-        let (data, is_certain) = self.data(item)?;
         let key = match &item.checksums.key {
-            Some(parameters) => Some(self.keys.get(parameters)?.0),
+            Some(parameters) => Some(password.keys.get(parameters)?.0),
             None => None,
         };
-        let mut doubts_password = !is_certain;
-        let source = if item.size == 0 || stored_size == 0 {
-            ContentSource::Empty
-        } else if item.is_stored {
-            ContentSource::Stored(Box::new(data.into_reader()))
+        let (source, is_certain) = if item.is_stored {
+            let (data, is_certain) = self.data(item)?;
+            (
+                ContentSource::Stored(Box::new(data.into_reader())),
+                is_certain,
+            )
         } else {
             let group = self.advance(index, wanted)?;
-            doubts_password |= group.has_unproven_password;
-            ContentSource::Compressed(group)
+            let is_certain = group.is_certain;
+            (ContentSource::Compressed(group), is_certain)
         };
-        // The target of a link in RAR 5 is a part of the header.
-        let is_link = matches!(&item.header, Header::Rar5(header) if header.is_link);
         Ok(Content {
+            index,
             source,
-            version,
-            volumes,
-            control,
-            check: (!is_link).then(|| Check::new(item, key)),
-            doubts_password: doubts_password && !is_proven,
-            proves_password: false,
+            password,
+            is_certain,
+            check: has_check.then(|| Check::new(item, key)),
         })
     }
 
-    /// Returns the data of an item, and whether its password is certain.
-    fn data(&mut self, item: &'a Item) -> Result<(ItemData<'a>, bool), Error> {
-        let (lock, is_certain) = match &item.lock {
-            Some(lock) => {
-                let (key, is_certain) = self.keys.get(&lock.parameters)?;
-                let iv = lock.iv.or(key.iv).unwrap_or_default();
-                (Some((key, iv)), is_certain)
-            }
-            None => (None, true),
-        };
+    /// Returns the data of an item, and whether the headers prove its password.
+    fn data(&self, item: &'a Item) -> Result<(ItemData<'a>, bool), Error> {
+        let (lock, is_certain) = self.password.unlock(item)?;
         let data = ItemData::new(self.source.clone(), &item.data, lock);
         Ok((data, is_certain))
     }
 
     /// Moves libarchive to a compressed item.
     fn advance(&mut self, index: usize, wanted: &Wanted) -> Result<&mut Group<'a>, Error> {
-        let (volumes, control) = (self.volumes, self.control);
+        let password = self.password;
         let group = match self.group.take().filter(|group| group.follows(index)) {
             Some(group) => group,
             None => self.open_group(index, wanted)?,
         };
-        let has_unproven_password = group.has_unproven_password && !self.is_proven;
         let group = self.group.insert(group);
         while let Some(&member) = group.members.get(group.reached) {
             group.reached += 1;
@@ -391,64 +555,53 @@ impl<'a> Session<'a> {
                 Ok(Some(_)) if member == index => break,
                 Ok(Some(_)) => continue,
                 Ok(None) => Error::damaged("the data ends too early"),
-                Err(error) => library::to_error(volumes, control, error),
+                Err(error) => library::to_error(password.volumes, password.control, error),
             };
             group.is_broken = true;
-            return Err(explain(error, self.layout.version, has_unproven_password));
+            return Err(password.explain(error, index, group.is_certain));
         }
         Ok(group)
     }
 
     /// Starts a group with an item, and with all items that depend on the same content.
-    fn open_group(&mut self, index: usize, wanted: &Wanted) -> Result<Group<'a>, Error> {
-        let items = &self.layout.items;
-        let is_first = |index: &usize| items[*index].is_compressed() && !items[*index].is_solid;
-        let first = (0..=index).rev().find(is_first).unwrap_or(0);
+    fn open_group(&self, index: usize, wanted: &Wanted) -> Result<Group<'a>, Error> {
+        let layout = self.password.layout;
+        let items = &layout.items;
+        let first = layout.group_start(index);
         let mut members: Vec<usize> = (first..items.len())
             .filter(|member| items[*member].is_compressed())
-            .take_while(|member| *member == first || !is_first(member))
+            .take_while(|member| *member <= index || items[*member].is_solid)
             .collect();
         let last = members
             .iter()
             .rposition(|member| *member == index || wanted.contains(*member))
             .unwrap_or_default();
         members.truncate(last + 1);
-        let mut has_unproven_password = false;
+        let mut are_certain = true;
         let mut contents = Vec::new();
         for (position, member) in members.iter().enumerate() {
             let item = &items[*member];
             let (data, is_certain) = self.data(item)?;
-            has_unproven_password |= !is_certain;
+            are_certain &= is_certain;
             contents.push(Member {
                 item,
                 data: Some(data),
+                is_first: position == 0,
                 is_last: position == last,
             });
         }
         let is_solid = members.len() > 1;
-        let archive = PlainArchive::new(self.layout.version, is_solid, contents.into_iter());
-        let reader = Reader::from_stream(archive, None)
-            .map_err(|error| library::to_error(self.volumes, self.control, error))?;
+        let archive = PlainArchive::new(layout.version, is_solid, contents.into_iter());
+        let reader = Reader::from_stream(archive, None).map_err(|error| {
+            library::to_error(self.password.volumes, self.password.control, error)
+        })?;
         Ok(Group {
             reader,
             members,
             reached: 0,
             is_broken: false,
-            has_unproven_password,
+            is_certain: are_certain,
         })
-    }
-}
-
-/// Turns an error about the data into an error about the password if the password can be wrong.
-fn explain(error: Error, version: Version, doubts_password: bool) -> Error {
-    match (&error, version) {
-        _ if !doubts_password => error,
-        (Error::Damaged { .. }, _) => Error::WrongPassword,
-        // RAR uses only the functions of RAR 5 that libarchive supports. Random data seems to
-        // use other ones.
-        (Error::Unsupported(_), Version::Rar5) => Error::WrongPassword,
-        // libarchive does not support some functions of RAR 4. Random data seldom uses them.
-        _ => error,
     }
 }
 
@@ -457,6 +610,7 @@ impl Content<'_, '_> {
         let Some(check) = self.check.as_mut().filter(|_| !buffer.is_empty()) else {
             return Ok(0);
         };
+        let password = self.password;
         let limit = usize::try_from(check.rest).map_or(buffer.len(), |n| n.min(buffer.len()));
         let buffer = &mut buffer[..limit];
         let result = match &mut self.source {
@@ -464,19 +618,22 @@ impl Content<'_, '_> {
             ContentSource::Empty => Ok(0),
             ContentSource::Stored(reader) => reader
                 .read(buffer)
-                .map_err(|error| self.volumes.read_error(self.control, error)),
+                .map_err(|error| password.volumes.read_error(password.control, error)),
             ContentSource::Compressed(group) => group.reader.read_data(buffer).map_err(|error| {
                 group.is_broken = true;
-                library::to_error(self.volumes, self.control, error)
+                library::to_error(password.volumes, password.control, error)
             }),
         };
-        let count = result.map_err(|error| explain(error, self.version, self.doubts_password))?;
+        let explain = |error| password.explain(error, self.index, self.is_certain);
+        let count = result.map_err(explain)?;
         check.update(&buffer[..count]);
         if count == 0 {
             let result = check.finish();
             self.check = None;
-            self.proves_password =
-                result.map_err(|error| explain(error, self.version, self.doubts_password))?;
+            result.map_err(explain)?;
+            if password.layout.items[self.index].proves_password() {
+                password.is_proven.set(Some(true));
+            }
         }
         Ok(count)
     }
@@ -491,23 +648,19 @@ struct Check {
     hash: Option<(Box<blake2sp::State>, [u8; 32])>,
     /// The key that changed the checksums.
     key: Option<Rc<Key>>,
-    /// Whether the right checksums prove the password.
-    concerns_password: bool,
 }
 
 impl Check {
+    /// Prepares the comparison. Without the key, changed checksums tell nothing.
     fn new(item: &Item, key: Option<Rc<Key>>) -> Self {
+        let has_key = key.is_some() || item.checksums.key.is_none();
+        let crc = item.checksums.crc.filter(|_| has_key);
+        let hash = item.checksums.hash.filter(|_| has_key);
         Self {
             rest: item.size,
-            crc: item.checksums.crc.map(|crc| (Crc::new(), crc)),
-            hash: item
-                .checksums
-                .hash
-                .map(|hash| (Box::new(blake2sp::State::new()), hash)),
+            crc: crc.map(|crc| (Crc::new(), crc)),
+            hash: hash.map(|hash| (Box::new(blake2sp::State::new()), hash)),
             key,
-            concerns_password: item.lock.is_some()
-                && item.size > 0
-                && (item.checksums.crc.is_some() || item.checksums.hash.is_some()),
         }
     }
 
@@ -521,8 +674,8 @@ impl Check {
         }
     }
 
-    /// Returns whether the content proves the password. The function fails for wrong content.
-    fn finish(&self) -> Result<bool, Error> {
+    /// Fails for wrong content.
+    fn finish(&self) -> Result<(), Error> {
         if self.rest > 0 {
             return Err(Error::damaged("the data ends too early"));
         }
@@ -536,7 +689,7 @@ impl Check {
         if !is_right {
             return Err(Error::damaged("the checksum is wrong"));
         }
-        Ok(self.concerns_password)
+        Ok(())
     }
 }
 

@@ -97,7 +97,7 @@ pub fn icon(listing: &Listing, id: EntryId, is_open: bool) -> IconName {
         EntryKind::Folder if is_open => return IconName::FolderOpen,
         EntryKind::Folder => return IconName::Folder,
         EntryKind::Symlink | EntryKind::HardLink => return IconName::Link,
-        EntryKind::File | EntryKind::Special => {}
+        EntryKind::File | EntryKind::Copy | EntryKind::Special => {}
     }
     match (listing.content(id), listing.kind(id)) {
         (Content::Media, "Video") => IconName::Film,

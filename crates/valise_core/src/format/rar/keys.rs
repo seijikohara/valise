@@ -3,7 +3,7 @@
 //! The values come from the password, so this module has no type with the trait `Debug`. An
 //! error also never contains them.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use aes::{Aes128, Aes256};
 use cbc::cipher::{BlockModeDecrypt as _, KeyIvInit as _, array::Array};
@@ -236,12 +236,15 @@ pub(super) fn is_intact_check(check: &[u8; CHECK_SIZE], hash: &[u8]) -> bool {
     Sha256::digest(check).starts_with(hash)
 }
 
+/// The salt, and the number of rounds as a power of two.
+type KeyName = (Vec<u8>, u8);
+
 /// The keys that an operation needs. The calculation of a key is slow on purpose, so each one
 /// occurs once.
 pub(super) struct Keys<'a> {
     password: Option<&'a str>,
     control: &'a Control,
-    known: HashMap<(Vec<u8>, u8), Rc<Key>>,
+    known: RefCell<HashMap<KeyName, Rc<Key>>>,
 }
 
 impl<'a> Keys<'a> {
@@ -249,14 +252,14 @@ impl<'a> Keys<'a> {
         Self {
             password,
             control,
-            known: HashMap::new(),
+            known: RefCell::default(),
         }
     }
 
     /// Calculates the key. Returns also whether the archive proves that the password is right.
     ///
     /// The function fails if the password is missing, or if the archive proves that it is wrong.
-    pub fn get(&mut self, parameters: &KeyParameters) -> Result<(Rc<Key>, bool), Error> {
+    pub fn get(&self, parameters: &KeyParameters) -> Result<(Rc<Key>, bool), Error> {
         let password = self.password.ok_or(Error::PasswordRequired)?;
         let (salt, rounds, check) = match parameters {
             KeyParameters::Rar4 { salt } => (salt.as_slice(), 0, None),
@@ -268,14 +271,15 @@ impl<'a> Keys<'a> {
         };
         // The two versions have salts of different sizes.
         let name = (salt.to_vec(), rounds);
-        let key = match self.known.get(&name) {
-            Some(key) => Rc::clone(key),
+        let known = self.known.borrow().get(&name).cloned();
+        let key = match known {
+            Some(key) => key,
             None => {
                 let key = Rc::new(match parameters {
                     KeyParameters::Rar4 { .. } => Key::rar4(password, salt, self.control)?,
                     KeyParameters::Rar5 { .. } => Key::rar5(password, salt, rounds, self.control)?,
                 });
-                self.known.insert(name, Rc::clone(&key));
+                self.known.borrow_mut().insert(name, Rc::clone(&key));
                 key
             }
         };

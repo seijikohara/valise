@@ -139,6 +139,21 @@ pub(crate) trait Decoder: Debug + Send + Sync {
         wanted: &mut Wanted,
         each: &mut dyn FnMut(usize, &mut Data<'_>) -> Result<Flow, Error>,
     ) -> Result<(), Error>;
+
+    /// Checks the password of a record. A caller that reads only the start of the record does not
+    /// reach the checksum, which can be the only proof.
+    ///
+    /// Returns `false` if the decoder has no own check. The start of the data then tells whether
+    /// the password is right.
+    fn check_password(
+        &self,
+        _volumes: &Volumes,
+        _password: &str,
+        _control: &Control,
+        _record: usize,
+    ) -> Result<bool, Error> {
+        Ok(false)
+    }
 }
 
 /// The content of an archive without its data.
@@ -200,7 +215,7 @@ impl RecordList {
         }
         let target = match &mut record.kind {
             RecordKind::Symlink(target) => target.as_mut(),
-            RecordKind::HardLink(target) => Some(target),
+            RecordKind::HardLink(target) | RecordKind::Copy(target) => Some(target),
             RecordKind::File | RecordKind::Folder | RecordKind::Special => None,
         };
         for text in std::iter::once(&mut record.name).chain(target) {
