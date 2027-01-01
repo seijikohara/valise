@@ -12,7 +12,7 @@ use gpui_kit::{
         scroll::Scrollbar,
         v_flex,
     },
-    div, px, uniform_list,
+    div, px, text, uniform_list,
 };
 use valise_core::Changes;
 
@@ -23,7 +23,7 @@ use crate::{
     format,
     theme::{BODY, scaled},
     ui::{
-        elements::{BAR_PADDING, caption, icon_button, quiet_icon, status_bar},
+        elements::{BAR_PADDING, button_caption, caption, icon_button, quiet_icon, status_bar},
         progress::progress_bar,
     },
 };
@@ -77,7 +77,7 @@ impl ArchiveView {
                     .flex_none()
                     .font_semibold()
                     .text_color(cx.theme().foreground)
-                    .child(title),
+                    .child(text!(title)),
             )
             .child(caption(summary(changes), cx).flex_1().min_w_0().truncate());
         let discard = Button::new("discard-changes")
@@ -150,7 +150,7 @@ impl ArchiveView {
                     .text_size(BODY)
                     .child(quiet_icon(IconName::Plus, cx))
                     .child(div().min_w_0().truncate().child(name.clone()))
-                    .child(caption(folder, cx).flex_1().min_w_0().truncate())
+                    .child(button_caption(folder, cx).flex_1().min_w_0().truncate())
                     .child(
                         icon_button(
                             ("discard-addition", index),

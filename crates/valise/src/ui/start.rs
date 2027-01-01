@@ -19,7 +19,9 @@ use gpui_kit::{
 
 use super::{
     chrome,
-    elements::{caption, empty_description, icon_button, quiet_icon},
+    elements::{
+        Described as _, button_caption, caption, empty_description, icon_button, quiet_icon,
+    },
 };
 use crate::{
     actions::{CompressFiles, OpenArchive, WINDOW_CONTEXT, dispatch},
@@ -192,7 +194,7 @@ fn render_case(cx: &App) -> impl IntoElement + use<> {
 /// action for each row does not fit.
 fn recent_archive(index: usize, path: PathBuf, cx: &App) -> AnyElement {
     let name = format::name(&path);
-    let location = caption(format::location(&path), cx);
+    let location = format::location(&path);
     let forget = icon_button(
         ("forget", index),
         IconName::X,
@@ -208,13 +210,19 @@ fn recent_archive(index: usize, path: PathBuf, cx: &App) -> AnyElement {
         .text_size(BODY)
         .child(quiet_icon(IconName::FileArchive, cx))
         .child(div().flex_none().max_w_64().truncate().child(name.clone()))
-        .child(location.flex_1().min_w_0().truncate());
+        .child(
+            button_caption(location.clone(), cx)
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        );
     let open = Button::new(("recent", index))
         .ghost()
         .small()
         .flex_1()
         .min_w_0()
         .accessibility_label(format!("Open {name}"))
+        .accessibility_description(location)
         .child(content)
         .on_click(move |_, _, cx| windows::open(path.clone(), cx));
     h_flex()

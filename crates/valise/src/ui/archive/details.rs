@@ -18,11 +18,14 @@ use gpui_kit::{
     },
     div, img,
     prelude::FluentBuilder as _,
-    px, relative,
+    px, relative, text,
 };
 use valise_core::{EntryId, EntryKind, Error};
 
-use super::{ArchiveView, Loaded, list::icon};
+use super::{
+    ArchiveView, Loaded,
+    list::{NEEDS_PASSWORD, icon, refusal_text},
+};
 use crate::{
     actions::ToggleDetails,
     assets::IconName,
@@ -234,12 +237,11 @@ impl ArchiveView {
             _ => None,
         };
         let refusal = refusal.map(|reason| {
-            let text = format!("Valise does not extract this item. {reason}.");
             alert(
                 "refusal",
                 IconName::TriangleAlert,
                 AlertVariant::Error,
-                text,
+                refusal_text(reason),
             )
             .rounded(cx.theme().radius)
             .text_size(CAPTION)
@@ -422,7 +424,7 @@ fn head(icon: Icon, name: String, kind: String, cx: &App) -> Div {
                         .text_size(BODY)
                         .font_semibold()
                         .line_clamp(3)
-                        .child(name),
+                        .child(text!(name)),
                 )
                 .child(caption(kind, cx)),
         )
@@ -491,7 +493,7 @@ fn item_facts(listing: &Listing, id: EntryId) -> Facts {
     facts.extend(target.map(|target| ("Links to", format::visible(target))));
     facts.extend(entry.mode.map(|mode| ("Permissions", permissions(mode))));
     if entry.is_encrypted {
-        facts.push(("Encryption", "Needs a password".to_owned()));
+        facts.push(("Encryption", NEEDS_PASSWORD.to_owned()));
     }
     let path = listing.archive().entry_path(id);
     if let Some((folder, _)) = path.rsplit_once('/').filter(|_| entry.parent.is_some()) {
@@ -572,11 +574,14 @@ fn render_facts(facts: Facts) -> DescriptionList {
         .columns(1)
         .bordered(false)
         .label_width(scaled(LABEL_WIDTH));
-    let text = || div().text_size(CAPTION).line_height(relative(1.45));
-    facts.into_iter().fold(list, |list, (label, value)| {
+    let line = || div().text_size(CAPTION).line_height(relative(1.45));
+    let facts = facts.into_iter().enumerate();
+    facts.fold(list, |list, (index, (label, value))| {
+        let label = text!(id = ("fact-name", index), label);
+        let value = text!(id = ("fact-value", index), value);
         list.item(
-            text().child(label).into_any_element(),
-            text().line_clamp(3).child(value).into_any_element(),
+            line().child(label).into_any_element(),
+            line().line_clamp(3).child(value).into_any_element(),
             1,
         )
     })

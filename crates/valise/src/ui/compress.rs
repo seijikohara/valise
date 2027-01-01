@@ -20,7 +20,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, size,
+    px, size, text,
 };
 use valise_core::{Creation, Error, ExistingItem, Progress, Survey, create, survey};
 
@@ -395,7 +395,7 @@ impl CompressView {
             .flex_1()
             .min_w_0()
             .when(has_error, |this| this.text_color(cx.theme().red))
-            .child(content);
+            .child(text!(content));
         let create = Button::new("create")
             .primary()
             .label("Compress")
@@ -445,9 +445,9 @@ impl CompressView {
                             .max_w_full()
                             .text_size(TITLE)
                             .font_semibold()
-                            .child(name.unwrap_or_default()),
+                            .child(text!(name.unwrap_or_default())),
                     )
-                    .child(div().text_size(BODY).child(size))
+                    .child(div().text_size(BODY).child(text!(size)))
                     .child(caption(content, cx))
                     .when(skipped > 0, |this| {
                         let items = format::count(skipped, "item");
@@ -557,8 +557,13 @@ impl Render for CompressView {
                 this.receive(paths.paths(), window, cx);
             }))
             .child(
-                chrome::title_bar(cx)
-                    .child(div().flex_1().text_size(BODY).font_semibold().child(title)),
+                chrome::title_bar(cx).child(
+                    div()
+                        .flex_1()
+                        .text_size(BODY)
+                        .font_semibold()
+                        .child(text!(title)),
+                ),
             )
             .child(
                 div()

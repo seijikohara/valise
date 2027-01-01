@@ -8,10 +8,10 @@ use gpui_kit::{
         Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::{DialogEntrance, DialogFooter},
-        notification::{Notification, NotificationType},
+        notification::NotificationType,
         v_flex,
     },
-    div,
+    div, text,
 };
 use valise_core::{ConflictPolicy, Extraction};
 
@@ -20,6 +20,7 @@ use super::{
         Question, Report, ask, ask_to_delete, dialog_width, fixed, ignore_held_keys, paragraph,
         report,
     },
+    elements::notification,
     password,
 };
 use crate::{
@@ -67,11 +68,9 @@ pub fn react(job: &Entity<ExtractJob>, step: &Step, window: &mut Window, cx: &mu
 /// Shows why an extraction failed.
 pub fn report_failure(reason: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     window.push_notification(
-        Notification::new()
+        notification("The extraction failed", Some(reason.into()))
             .id::<ExtractionNotice>()
             .with_type(NotificationType::Error)
-            .title("The extraction failed")
-            .message(reason)
             .autohide(false),
         cx,
     );
@@ -201,11 +200,12 @@ pub(super) fn names(paths: &[PathBuf]) -> Vec<SharedString> {
 }
 
 pub(super) fn list(names: &[SharedString]) -> Div {
-    v_flex().gap_0p5().children(
-        names
-            .iter()
-            .map(|name| div().w_full().truncate().child(name.clone())),
-    )
+    v_flex()
+        .gap_0p5()
+        .children(names.iter().enumerate().map(|(index, name)| {
+            let name = text!(id = ("name", index), name.clone());
+            div().w_full().truncate().child(name)
+        }))
 }
 
 fn ask_size(
@@ -279,18 +279,13 @@ fn inform(
         report_refused(extraction, window, cx);
         return;
     }
-    let mut notice = Notification::new()
+    let has_problem = trash_problem.is_some();
+    let message = trash_problem.or_else(|| exceptions(extraction).map(SharedString::from));
+    let mut notice = notification(files_title(extraction), message)
         .id::<ExtractionNotice>()
-        .with_type(NotificationType::Success)
-        .title(files_title(extraction));
-    if let Some(text) = exceptions(extraction) {
-        notice = notice.message(text);
-    }
-    if let Some(problem) = trash_problem {
-        notice = notice
-            .with_type(NotificationType::Warning)
-            .message(problem)
-            .autohide(false);
+        .with_type(NotificationType::Success);
+    if has_problem {
+        notice = notice.with_type(NotificationType::Warning).autohide(false);
     }
     if !extraction.items.is_empty() {
         let items = extraction.items.clone();

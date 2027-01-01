@@ -18,19 +18,20 @@ use gpui_kit::{
         WindowExt as _,
         button::{Button, ButtonVariants as _},
         dialog::{DialogEntrance, DialogFooter},
-        notification::{Notification, NotificationType},
+        notification::NotificationType,
         v_flex,
     },
 };
 use valise_core::{Archive, Changes, EditOptions, EntryId, Error, ExistingItem, Progress, Saved};
 
-use self::left_out::{LeftOut, add_to_notice, current_exclusions};
+use self::left_out::{LeftOut, current_exclusions, saved_notice};
 use super::{ArchiveView, Kept, State};
 use crate::{
     desktop, format,
     settings::Settings,
     ui::{
         dialogs::{Question, ask, ask_to_delete, dialog_width, fixed, ignore_held_keys, paragraph},
+        elements::notification,
         extraction::{list, names},
     },
     work::{Unsaved, Work, mark_unsaved},
@@ -394,11 +395,11 @@ impl ArchiveView {
             Ok(Saved { left_out }) => {
                 let count = self.edit.count();
                 self.show_saved(window, cx);
-                let notice = Notification::new()
+                let text = format!("Saved {}", format::count(count, "change"));
+                let notice = saved_notice(text, left_out)
                     .id::<EditNotice>()
-                    .with_type(NotificationType::Success)
-                    .title(format!("Saved {}", format::count(count, "change")));
-                window.push_notification(add_to_notice(notice, left_out), cx);
+                    .with_type(NotificationType::Success);
+                window.push_notification(notice, cx);
             }
             Err(Error::Canceled) => {}
             Err(Error::PasswordRequired | Error::WrongPassword) => {
@@ -510,11 +511,10 @@ fn has_metadata(archive: &Archive) -> bool {
 
 /// Tells the user why a change had no effect.
 fn notify(title: &'static str, error: &Error, window: &mut Window, cx: &mut App) {
-    let notice = Notification::new()
+    let reason = format::visible(&error.to_string());
+    let notice = notification(title, Some(reason.into()))
         .id::<EditNotice>()
         .with_type(NotificationType::Error)
-        .title(title)
-        .message(format::visible(&error.to_string()))
         .autohide(false);
     window.push_notification(notice, cx);
 }

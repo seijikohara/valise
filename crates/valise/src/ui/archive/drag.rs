@@ -10,7 +10,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels,
     Point, Render, SharedString, Styled as _, Window,
     component::{ActiveTheme as _, Icon, Sizable as _, h_flex},
-    div, px,
+    div, px, text,
 };
 use valise_core::{EntryId, Error, ExtractOptions, Extraction, Progress};
 use valise_macos::PromisedFile;
@@ -73,7 +73,7 @@ impl Render for Label {
             .text_size(BODY)
             .shadow_md()
             .child(Icon::new(IconName::File).small())
-            .child(div().max_w_64().truncate().child(self.text.clone()));
+            .child(div().max_w_64().truncate().child(text!(self.text.clone())));
         div()
             .pl(self.pointer.x + px(LABEL_DISTANCE))
             .pt(self.pointer.y + px(LABEL_DISTANCE))
