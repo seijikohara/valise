@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _,
+    StatefulInteractiveElement as _, Styled as _, Text,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         alert::AlertVariant,
@@ -17,7 +17,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, text,
 };
 use valise_core::{CreateFormat, NameIssue};
 
@@ -29,7 +29,10 @@ use crate::{
     theme::{BODY, CAPTION, scaled, text_scale},
     ui::{
         dialogs::{Report, report},
-        elements::{alert, caption, choice, empty_description, icon_button, quiet_icon},
+        elements::{
+            alert, button_caption, caption, choice, empty_description, explained, icon_button,
+            quiet_icon,
+        },
     },
 };
 
@@ -109,6 +112,7 @@ impl CompressView {
                 .id(("source", index))
                 .role(Role::ListItem)
                 .aria_label(format::name(path))
+                .aria_description(format::location(path))
                 .h(scaled(ROW_HEIGHT))
                 .w_full()
                 .gap_2()
@@ -124,7 +128,7 @@ impl CompressView {
                         .child(format::name(path)),
                 )
                 .child(
-                    caption(format::location(path), cx)
+                    button_caption(format::location(path), cx)
                         .flex_1()
                         .min_w_0()
                         .truncate(),
@@ -184,10 +188,11 @@ impl CompressView {
 
     fn render_name(&self, is_editing: bool, cx: &App) -> Field {
         let extension = format!(".{}", self.form.format.extension());
-        field("Name").child(
+        const NAME: &str = "Name";
+        named_field(NAME).child(
             Input::new(&self.inputs.name)
                 .small()
-                .aria_label("Name")
+                .aria_label(NAME)
                 .disabled(!is_editing)
                 .suffix(caption(extension, cx)),
         )
@@ -205,17 +210,18 @@ impl CompressView {
             h_flex()
                 .w_full()
                 .gap_2()
-                .child(div().flex_1().min_w_0().truncate().child(folder))
+                .child(div().flex_1().min_w_0().truncate().child(text!(folder)))
                 .child(button),
         )
     }
 
     fn render_format(&self, is_editing: bool, cx: &mut Context<Self>) -> Field {
+        const FORMAT: &str = "Format";
         let view = cx.entity();
         let formats = CreateFormat::ALL;
         let formats = choice(
             "format",
-            "Format",
+            FORMAT,
             formats.map(format_label),
             formats
                 .iter()
@@ -227,18 +233,19 @@ impl CompressView {
                 });
             },
         );
-        let field = field("Format").child(line(formats));
+        let field = named_field(FORMAT).child(line(formats));
         match self.form.advice() {
-            Some(text) => field.description(text),
+            Some(text) => explained(field, text),
             None => field,
         }
     }
 
     fn render_level(&self, is_editing: bool, cx: &mut Context<Self>) -> Field {
+        const COMPRESSION: &str = "Compression";
         let view = cx.entity();
         let levels = choice(
             "level",
-            "Compression",
+            COMPRESSION,
             LEVELS.map(level_label),
             LEVELS.iter().position(|level| *level == self.form.level),
             !is_editing,
@@ -248,7 +255,7 @@ impl CompressView {
                 });
             },
         );
-        field("Compression").child(line(levels))
+        named_field(COMPRESSION).child(line(levels))
     }
 
     fn render_password(&self, is_editing: bool, cx: &mut Context<Self>) -> Field {
@@ -269,9 +276,7 @@ impl CompressView {
         let content = v_flex().w_full().gap_1p5().child(line(protect));
         let field = field("Password");
         if !is_supported {
-            return field
-                .child(content)
-                .description("Only ZIP and 7z can have a password");
+            return explained(field.child(content), "Only ZIP and 7z can have a password");
         }
         if !self.form.has_password() {
             return field.child(content);
@@ -305,7 +310,7 @@ impl CompressView {
                 )
             });
         match self.form.password_advice() {
-            Some(text) => field.child(content).description(text),
+            Some(text) => explained(field.child(content), text),
             None => field.child(content),
         }
     }
@@ -333,7 +338,7 @@ impl CompressView {
         );
         let field = field("Parts").child(sizes);
         match self.form.split_advice() {
-            Some(text) => field.description(text),
+            Some(text) => explained(field, text),
             None => field,
         }
     }
@@ -351,7 +356,7 @@ impl CompressView {
         } else {
             "Finder tags, extended attributes, and access control lists"
         };
-        field("Metadata").child(line(keep)).description(advice)
+        explained(field("Metadata").child(line(keep)), advice)
     }
 
     fn render_exclusions(&self, is_editing: bool, cx: &mut Context<Self>) -> Field {
@@ -389,9 +394,19 @@ fn issue_report(issues: &[NameIssue]) -> Report {
 
 /// Returns a field whose name is next to the first line of its controls.
 fn field(label: &'static str) -> Field {
+    field_with(move || text!(label))
+}
+
+/// Returns a [`field`] whose control has the same name. VoiceOver reads the name of the
+/// control, so the visible text has no node.
+fn named_field(label: &'static str) -> Field {
+    field_with(move || Text::new_inaccessible(label.into()))
+}
+
+fn field_with(label: impl Fn() -> Text + 'static) -> Field {
     Field::new()
         .items_start()
-        .label_fn(move |_, _| h_flex().h(scaled(CONTROL_HEIGHT)).child(label))
+        .label_fn(move |_, _| h_flex().h(scaled(CONTROL_HEIGHT)).child(label()))
 }
 
 /// Gives a control without a frame the height of the other controls.
@@ -418,6 +433,6 @@ fn render_issues(text: String, button: Button, cx: &App) -> Div {
                 .small()
                 .text_color(theme.yellow),
         )
-        .child(div().flex_1().min_w_0().child(text))
+        .child(div().flex_1().min_w_0().child(text!(text)))
         .child(button)
 }

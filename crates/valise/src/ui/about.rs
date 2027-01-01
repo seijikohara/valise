@@ -11,7 +11,7 @@ use gpui_kit::{
         Sizable as _, StyledExt as _, WindowExt as _, button::Button, dialog::DialogEntrance,
         h_flex, v_flex,
     },
-    div, img, px,
+    div, img, px, text,
 };
 
 use super::{dialogs::dialog_width, elements::caption};
@@ -63,7 +63,12 @@ pub fn open(window: &mut Window, cx: &mut App) {
                         v_flex()
                             .items_center()
                             .gap_1()
-                            .child(div().text_size(TITLE).font_semibold().child("Valise"))
+                            .child(
+                                div()
+                                    .text_size(TITLE)
+                                    .font_semibold()
+                                    .child(text!("Valise")),
+                            )
                             .child(caption(version(), cx))
                             .child(caption("Free software under the MIT License", cx)),
                     )

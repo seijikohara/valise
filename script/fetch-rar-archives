@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+#
+# Downloads the RAR archives for the tests that need archives of other projects.
+#
+# Usage: script/fetch-rar-archives <folder>
+#
+# No free program creates RAR archives. The archives come from the tests of
+# libarchive and of rarfile, and RAR created them. The folder "plain" contains the
+# archives that Valise reads without a password. The script compares each file with
+# its Git object, so the content cannot change.
+set -euo pipefail
+
+readonly folder="${1:?Usage: script/fetch-rar-archives <folder>}"
+readonly plain="$folder/plain"
+mkdir -p "$plain"
+
+# Downloads the files of a folder. The standard input has an object and a name in
+# each line.
+fetch() {
+    local repository="$1" commit="$2" source="$3" target="$4"
+    local object name file
+    while read -r object name; do
+        file="$target/$name"
+        curl --fail --silent --show-error --location --retry 3 --output "$file" \
+            "https://raw.githubusercontent.com/$repository/$commit/$source/$name"
+        if [[ "$(git hash-object --no-filters "$file")" != "$object" ]]; then
+            echo "$name has another content than expected" >&2
+            return 1
+        fi
+        case "$name" in
+        *.uu)
+            uudecode -o "${file%.uu}" "$file"
+            rm "$file"
+            ;;
+        esac
+    done
+}
+
+fetch_from_libarchive() {
+    fetch libarchive/libarchive 68acf70c1fb6e490e45bbd0c29590945c29a069d libarchive/test "$1"
+}
+
+fetch_from_rarfile() {
+    fetch markokr/rarfile d2f7df6fc843dae356fd6b0a85971dc36fd6e757 test/files "$1"
+}
+
+fetch_from_libarchive "$folder" <<'FILES'
+584183b4a46f6ae5eee33e1946aa705682a5c80c test_read_format_rar4_encrypted.rar.uu
+3d7aa806a86dc93701ce9c71940fcc2334bd2daa test_read_format_rar4_encrypted_filenames.rar.uu
+7d73ee86d9ef47fd4e06e8e3b76b9d2fe204c19a test_read_format_rar4_solid_encrypted.rar.uu
+0a52fa26bb3c92e09b63f87274fedd81e4f171a9 test_read_format_rar5_encrypted.rar.uu
+931240a16d49808cfe8bae95a2131b3c0236db34 test_read_format_rar5_encrypted_filenames.rar.uu
+d3113a3059174b0c4f84522dd8c4aa0a1d2576a8 test_read_format_rar5_solid_encrypted.rar.uu
+4f3dbfb33127498e12ce94e7d76ded18a790e200 test_read_format_rar5_solid_encrypted_filenames.rar.uu
+FILES
+
+fetch_from_rarfile "$folder" <<'FILES'
+f01e63aac6e3f899cf30c505fcf50bef46e44154 rar5-psw.rar
+4a3300819e58c95c16d043c4ec1a36ff80ff59fa rar5-psw-blake.rar
+ed6d2f1b4bfb7555897312f8687b6026bb2ed432 rar5-hpsw.rar
+dd1beabf48e5981759fe94cae31ed5261447b02a rar3-comment-psw.rar
+37210ad622d6e4530340a232143344bf722733a9 rar3-comment-hpsw.rar
+7453ac0fb56b441aa72513c14d38f8a098525a66 unicode.rar
+FILES
+
+fetch_from_libarchive "$plain" <<'FILES'
+fee150c1a59635cdf6459eee29979eaa52e3e191 test_rar_multivolume_multiple_files.part1.rar.uu
+012399a5c1ddb50d63390a24f3ac95aaa9f918f6 test_rar_multivolume_multiple_files.part2.rar.uu
+186a54e542be4783c0247f777e9f9bb5d8917241 test_rar_multivolume_multiple_files.part3.rar.uu
+acd138d3033449e7ac0d5fc2b2aa718fcf479ae2 test_rar_multivolume_multiple_files.part4.rar.uu
+d5ff36ac6fcc634cfb67bd629a5309d61a02b35b test_rar_multivolume_multiple_files.part5.rar.uu
+5ac835017e2ffe59b9821172e8a30c6d1fb46d47 test_rar_multivolume_multiple_files.part6.rar.uu
+b583f86f869e599a6208327a1d7b7a03e07949df test_rar_multivolume_uncompressed_files.part01.rar.uu
+fdf944443a071c65a260cdce8d8e3544170d0b9b test_rar_multivolume_uncompressed_files.part02.rar.uu
+caf9e7569bd695283abc3a2e7ad02a3c6e44339b test_rar_multivolume_uncompressed_files.part03.rar.uu
+1e645fe35aa2f026a608b82274db3504bbdf9fe0 test_rar_multivolume_uncompressed_files.part04.rar.uu
+eb271f063a6435f81e01ad92885ef24dde3fcbe2 test_rar_multivolume_uncompressed_files.part05.rar.uu
+c63065865a0ecfccde3a570f99ff0c889f17348d test_rar_multivolume_uncompressed_files.part06.rar.uu
+c7dab1b886e987fbf82f4546ca06c86a0a94f1ee test_rar_multivolume_uncompressed_files.part07.rar.uu
+9e53660ed0c5b66301cce087951afc850aa49fd9 test_rar_multivolume_uncompressed_files.part08.rar.uu
+c2d890401e69f96d9e3e848ddd6deb1100277bd9 test_rar_multivolume_uncompressed_files.part09.rar.uu
+66c22262e189bfed1428e083e98a5fc1f38afc99 test_rar_multivolume_uncompressed_files.part10.rar.uu
+f197a2983302f5829de2719bdddcf43b8c59b201 test_read_format_rar.rar.uu
+712dd0e678791ec8dac979618782ad11fae69f7b test_read_format_rar_binary_data.rar.uu
+d31adcc92b00f56345b22d0dc12bcf2ce233d51d test_read_format_rar_compress_best.rar.uu
+2cce0e14c239eda3eb9eff5afb1eebcb8af488f1 test_read_format_rar_compress_normal.rar.uu
+e717b00fd8ec6271cb079d73ca2a16eeb80fadf0 test_read_format_rar_multi_lzss_blocks.rar.uu
+bbe4be4c9070c0551dd9450cafa6ea0e617157ef test_read_format_rar_multivolume.part0001.rar.uu
+a61a2fbc73121a0593b2645e4804415c1e6de383 test_read_format_rar_multivolume.part0002.rar.uu
+ef70b9eba606f7e2d03e8be7233495450d9dac83 test_read_format_rar_multivolume.part0003.rar.uu
+20931f62c5858e1b17b5275f058fc45cdc51ddb9 test_read_format_rar_multivolume.part0004.rar.uu
+fd2d0d3a12bb2e04930145d1726ed71e1afa032e test_read_format_rar_noeof.rar.uu
+472654259bb208cc1a4f37cc3d1a29bb05d2713b test_read_format_rar_ppmd_lzss_conversion.rar.uu
+275d0749687a0df7d872cf312f6be24c94732c9b test_read_format_rar_sfx.exe.uu
+8bd8e6038a8fba71c9c0f6d32ec7fd6a331e7824 test_read_format_rar_subblock.rar.uu
+8469e995bc381f1e2532594ad6d555382f32277f test_read_format_rar_unicode.rar.uu
+daaa32b25ef1ed4cfa32f1be7ec8d7af100e0dbe test_read_format_rar_windows.rar.uu
+19a8904361c076cf876855386afaa2ebae667996 test_read_format_rar5_arm.rar.uu
+fe783f39ed4cd566142c09a64b42ffcc544d2ccf test_read_format_rar5_blake2.rar.uu
+dbd42f09cbb654ad1245dea4c433973f7fef5b5a test_read_format_rar5_compressed.rar.uu
+456b02504066f34e159de87d37017c006dc49a9c test_read_format_rar5_fileattr.rar.uu
+0ec085d478d562c54c050284cd9ffb09ff590da6 test_read_format_rar5_hardlink.rar.uu
+9006181efaeefcfb9146bf513fa5836e5a42a2b5 test_read_format_rar5_multiarchive.part01.rar.uu
+d766ccee9d87d274bd7fe451275f4684dff9f2f4 test_read_format_rar5_multiarchive.part02.rar.uu
+b2bd1a72bafa42d8da499180ab087a4ed3567140 test_read_format_rar5_multiarchive.part03.rar.uu
+afd18ab0a896b910f39240ca3f55de7d4f515502 test_read_format_rar5_multiarchive.part04.rar.uu
+a9f1981e4845d6c9e043992b8e94da6dcea5c413 test_read_format_rar5_multiarchive.part05.rar.uu
+1ba155dbf4c8a022526f199fb911b171e374e23c test_read_format_rar5_multiarchive.part06.rar.uu
+23ba290ad4edf5f42a4888ed2f62ca92c5b83aff test_read_format_rar5_multiarchive.part07.rar.uu
+459beb48d24112894e053aa287ddd012abe933fa test_read_format_rar5_multiarchive.part08.rar.uu
+af4addf62d6960dc2c5a5133401fe503aee41e88 test_read_format_rar5_multiarchive_solid.part01.rar.uu
+1d77567e3e2b9b846b1688afc0b997c453735e71 test_read_format_rar5_multiarchive_solid.part02.rar.uu
+4ec0e551fd1f324a7136916f182d97ebc751ff8b test_read_format_rar5_multiarchive_solid.part03.rar.uu
+efba21d5076b5bea813451adb78e3dce6cdb4d0e test_read_format_rar5_multiarchive_solid.part04.rar.uu
+26ededc9b454237150fbd5fa7cc240130fd03a0c test_read_format_rar5_multiple_files.rar.uu
+8ba78774dc48578ce8104ab380e73019d46ffcc2 test_read_format_rar5_multiple_files_solid.rar.uu
+7df65a1103843a0c3bb89f14e34693d0ffa74c63 test_read_format_rar5_sfx.exe.uu
+f4d06c7a549d84c4ea6fee75d438f8f34d8628b6 test_read_format_rar5_solid.rar.uu
+afd565ff97d461dad905185f83860ecb2f1bccf8 test_read_format_rar5_stored.rar.uu
+378ded7131958b11635dbf3c788b61366215b67d test_read_format_rar5_stored_manyfiles.rar.uu
+f603e3c04db50271a0298339a3415c66980ab662 test_read_format_rar5_symlink.rar.uu
+515b8657fba24e7a3461b00ab454ca8b748e812d test_read_format_rar5_unicode.rar.uu
+16d9fce1d381f03de60d803d8d3f24b1bdeb0536 test_read_format_rar5_win32.rar.uu
+107133f23e511021bd20afbd5b32eda1e1762144 test_read_format_rar5_zip_in_rar.rar.uu
+FILES
+
+fetch_from_rarfile "$plain" <<'FILES'
+29d8cb00d605e93e3cdfae4a198a9e3ec7424dfb rar3-comment-plain.rar
+962d8b6f4b9d7e60396c1b5366f8962868c71fe1 rar3-old.rar
+0ba628367eaae36c92a648217e9baf96125c2acb rar3-old.r00
+9bc19dde8cb2e46d3e064b83074c7fc4e7e5c3da rar3-old.r01
+f4d032ef5da82cb2b926d7716713013fdf7fbc3f rar3-subdirs.rar
+8ebfa4935a58efe1e2820d4297dce79a84252fe8 rar3-symlink-unix.rar
+483812fcb1c3630bdaa006dac709a4327862b8f6 rar3-vols.part1.rar
+0fa8f87fae09ce30ac1e25b2b1f5610fdc706ea0 rar3-vols.part2.rar
+5d32e160fded21ab5cd2a34a91d13305419c30dd rar3-vols.part3.rar
+48aa9233beb7d55efcf0defec1109f74d15b7c5a rar5-blake.rar
+2b087d70462137d93b62ac976fa39a4b67fbc06b rar5-crc.rar
+8085bcd0c5a826ab78c46d83d252ac3d7f8f0513 rar5-dups.rar
+bc1d2f321ed95a0002fe734ffbacdd82b47dcb9e rar5-hlink.rar
+ef9a1b21e54de94cfa78c57523d190eefc5d7525 rar5-quick-open.rar
+277cfe7206417067faf2fbd7c3f0bd7a1bf878a2 rar5-solid.rar
+084caaef017d97ee363eb698c99cc4e7d7dbc7c2 rar5-solid-qo.rar
+34448fe65cd3d9f66fa9458f97bea7275bde51fa rar5-subdirs.rar
+b32a508b7df990ee7c82faa9d696d3f8e2993c16 rar5-symlink-unix.rar
+27c0994c09f1e51bf9f157e226e143f0308acf4c rar5-symlink-win.rar
+0926f2f8f6d74bd1a7e8c4c1ebe74432c0b8d4e2 rar5-vols.part1.rar
+d4f55a2f859d0c7b422b99e111db4fc5e8b7e34f rar5-vols.part2.rar
+ba6e9924a6db984d321364b8788301cda8c3bfba rar5-vols.part3.rar
+b1d72bb722beb61852858674bfd00c7df2106fa0 seektest.rar
+93de5b1f02f023abfd35e8577fc90ea899ef4f89 unicode2.rar
+FILES

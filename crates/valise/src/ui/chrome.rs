@@ -89,6 +89,9 @@ pub fn title_bar(cx: &App) -> TitleBar {
 
 /// Covers the window while the user drags files over it. The text tells what
 /// happens to the files. The library has no component for the target of a drag.
+///
+/// The element is always part of the window, so VoiceOver would read a text with a node
+/// also without a drag.
 pub fn drop_target(text: &'static str, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     div()

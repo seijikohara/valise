@@ -203,6 +203,7 @@ A small archive can contain data that fills your disk. Two limits protect the di
 | Access control lists | Valise restores the lists together with the extended attributes. The exceptions are a downloaded archive and a drag to the Finder. |
 | Files such as `.DS_Store` | Valise leaves out the files while the metadata of the Mac is hidden. |
 | Hard links | Valise restores the links. On a volume without hard links, such as exFAT, each name gets its own copy of the file. |
+| Copies of a file in a RAR archive | Each copy is an independent file with its own time and its own permissions. |
 | Owner | The extracted files belong to you. |
 
 - **Downloaded archives:** Valise ignores the access control lists of an archive with the download mark, because a list can give access to other users.
@@ -275,7 +276,7 @@ Valise offers the following encodings:
 
 - **Storage:** Valise never saves the password, and forgets the password when you close the window.
 - **Drag to the Finder:** To drag encrypted files, enter the password first. Then drag the files again.
-- **RAR:** Valise cannot open a RAR archive with a password. Extract the archive with the program that created it.
+- **RAR:** Valise opens RAR archives with a password, except [some old RAR archives](#old-rar-archives).
 - **Strong encryption:** Valise cannot extract a ZIP archive with the strong encryption of PKZIP. Extract the archive with the program that created it.
 
 ## Test an archive
@@ -468,7 +469,7 @@ Valise recognizes an archive by its content. The extension matters only for the 
 | ZIP | `.zip` | Yes | Yes | Read: AES and ZipCrypto. Create: AES-256. |
 | Files that use ZIP | `.zipx`, `.jar`, `.war`, `.ear`, `.apk`, `.ipa`, `.xpi`, `.cbz`, `.epub` | Yes | No | Same as ZIP |
 | 7z | `.7z`, `.cb7` | Yes | `.7z` | AES-256, also for the names |
-| RAR 4 and RAR 5 | `.rar`, `.cbr` | Yes | No | No |
+| RAR 4 and RAR 5 | `.rar`, `.cbr` | Yes | No | Read: AES-128 in RAR 4 and AES-256 in RAR 5, also for the names |
 | tar | `.tar` | Yes | No | None |
 | tar with gzip | `.tar.gz`, `.tgz` | Yes | `.tar.gz` | None |
 | tar with xz | `.tar.xz`, `.txz` | Yes | `.tar.xz` | None |
@@ -485,6 +486,13 @@ Valise recognizes an archive by its content. The extension matters only for the 
 
 - **Methods in ZIP archives:** Valise reads Deflate, Deflate64, bzip2, LZMA, xz, Zstandard, and PPMd.
 - **Packages:** The packages `.pkg` and `.deb` contain more archives, such as `Payload` and `data.tar.gz`. Extract the inner archive, and open the inner archive in Valise.
+
+### Old RAR archives
+
+Valise cannot open the following archives. Extract the archives with the program that created them.
+
+- **Solid archives of RAR 4:** In a solid archive, RAR compresses all files together. Valise opens solid archives of RAR 5.
+- **Encrypted archives of RAR 2 and earlier versions:** The versions use other ciphers than AES.
 
 ### Split archives
 
@@ -583,6 +591,7 @@ The keys <kbd>⌘+</kbd>, <kbd>⌘−</kbd>, and <kbd>⌘0</kbd> also change the
 | `~/Library/Preferences/io.github.seijikohara.valise.plist` | The settings, the paths of up to 20 recent archives, and the size of the window. The file also contains the earlier default app for each type that Valise took over. | Always |
 | A hidden folder in the target folder. The name starts with `.valise-`. | The unfinished files, and the items that Valise replaces | During an extraction, a compression, or a save of changes |
 | A small file in `~/Library/Application Support/Valise` | The path of the hidden folder | During an extraction, a compression, or a save of changes |
+| `io.github.seijikohara.valise.lock` in the temporary folder of your account (`$TMPDIR`) | The process ID of the running app. Valise locks the file, and therefore runs only once. | Always |
 
 - **Never on the disk:** Valise never stores a password or the content of an archive.
 - **No transfer:** Valise sends nothing to anyone. The [README](../README.md#privacy) describes the links that open your browser.
@@ -603,7 +612,9 @@ At its next start, Valise restores the items:
 | **“…” is missing. Put all parts of the archive into the same folder, and try again** | Copy the missing part next to the other parts. Do not rename the parts. |
 | **The password is wrong. Enter another password** | Check uppercase and lowercase letters, and enter the password again. |
 | **… is damaged: …. Get a new copy of the archive** | Download or copy the archive again. In a ZIP archive, you can still extract the undamaged files. |
-| **Valise cannot open RAR archives with a password. Extract the archive with the program that created it** | Use the original program, or ask the sender for a ZIP or 7z archive. |
+| **… is damaged: …, or the file has another password. Get a new copy of the archive** | If the file has another password, close the window. Then open the archive again, and enter the password of the file. Otherwise, download or copy the archive again. |
+| **Valise cannot open an archive that RAR 2 or an earlier version encrypted. …** | Read [which RAR archives Valise cannot open](#old-rar-archives). |
+| **Valise cannot read this archive: RAR solid archive support unavailable.** | Read [which RAR archives Valise cannot open](#old-rar-archives). |
 | **Valise does not support the encryption of this archive. Extract it with the program that created it** | Use the original program, or ask the sender for a ZIP or 7z archive. |
 | **“…” changed. Open the archive again** | Another program changed the file. Press <kbd>⌘R</kbd>. |
 | **The disk has too little free space. …** | Delete some files, or click **Extract to…** and select a folder on another disk. |

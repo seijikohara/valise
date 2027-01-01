@@ -452,7 +452,7 @@ fn a_name_cannot_hide_its_extension(cx: &mut TestAppContext) {
             .update(|window, _| window.find(row).label().map(ToString::to_string));
         label.unwrap()
     };
-    assert!(label(&mut window).starts_with("photo⇄gpj.exe␊, "));
+    assert_eq!(label(&mut window), "photo⇄gpj.exe␊");
     // The disk gets the exact name.
     window.press("cmd-e");
     assert!(folder.path().join(name).exists());
@@ -726,6 +726,18 @@ fn the_menu_of_a_row_shows_the_key_return(cx: &mut TestAppContext) {
     let (folder, mut window) = open_items(cx);
     window.open_menu(2, 1);
     assert!(window.cx.debug_bounds("kbd:enter").is_some());
+    // VoiceOver reads the keys as part of the names.
+    let commands = window.accessible_names("MenuItem");
+    assert_eq!(
+        commands,
+        [
+            "Extract, ⏎",
+            "Extract to…, ⇧⌘E",
+            "Add files…, ⇧⌘A",
+            "Rename…, F2",
+            "Remove from the archive, ⌘⌫"
+        ]
+    );
     window.press("enter");
     assert_eq!(names(folder.path()), ["plan.txt", "trip.zip"]);
 }
@@ -780,4 +792,64 @@ fn the_arrows_stay_in_a_field(cx: &mut TestAppContext) {
         window.cx.executor().advance_clock(Duration::from_secs(1));
         window.settle();
     }
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_texts_of_an_archive(cx: &mut TestAppContext) {
+    let (folder, mut window) = open_items(cx);
+    let path = folder.path().join("trip.zip");
+    let size = format::size(fs::metadata(&path).unwrap().len());
+    let summary = format!("ZIP, 3 files, 906 bytes, {size} compressed");
+    let location = format::location(&path);
+    window.expect_spoken(&["trip.zip", &summary, "ZIP archive", "Location", &location]);
+    // The list, the band, and the details describe the selected file.
+    window.press("end");
+    let (row, texts) = window.read(|view, _| {
+        let content = view.content().unwrap();
+        let id = view.list.rows[2].id;
+        let entry = content.listing.entry(id);
+        let modified = entry.modified.unwrap();
+        let compressed = format::size(content.listing.compressed(id).unwrap());
+        let day = format::day(modified);
+        let description = format!("Text, 6 bytes, {compressed} compressed, {day}");
+        (id, [description, format::date(modified)])
+    });
+    let (label, description) = window.cx.update(|window, _| {
+        let row = window.find(("item", row.index()));
+        let text = |text: Option<&str>| text.unwrap().to_owned();
+        (text(row.label()), text(row.description()))
+    });
+    assert_eq!((label.as_str(), &description), ("plan.txt", &texts[0]));
+    window.expect_spoken(&["Modified", &texts[1], "photos", "900 bytes"]);
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_whether_a_folder_is_open(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    let states = |window: &mut TestWindow<ArchiveView>| -> Vec<String> {
+        let ids: Vec<_> = window.read(|view, _| view.list.rows.iter().map(|row| row.id).collect());
+        window.cx.update(|window, _| {
+            let descriptions = ids.iter().map(|id| {
+                let row = window.find(("item", id.index()));
+                row.description().unwrap().to_owned()
+            });
+            descriptions
+                .map(|text| text.split(", ").take(2).collect::<Vec<_>>().join(", "))
+                .collect()
+        })
+    };
+    let (open, closed) = ("Expanded, Folder", "Collapsed, Folder");
+    assert_eq!(states(&mut window), [open, closed, "Text, 6 bytes"]);
+    window.press("home left");
+    assert_eq!(states(&mut window), [closed]);
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_a_message(cx: &mut TestAppContext) {
+    let (_folder, mut window) = open_items(cx);
+    window.cx.update(|window, cx| {
+        window.dispatch_action(Box::new(TestArchive), cx);
+    });
+    window.settle();
+    window.expect_spoken(&["The archive has no errors", "Valise read 4 files"]);
 }

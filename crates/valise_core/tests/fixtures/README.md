@@ -13,8 +13,8 @@ macOS has no program that creates archives in the formats of the files.
 | `lh7.lzh` | `test_read_format_lha_lh7.lzh` | |
 | `lzx.cab` | `test_read_format_cab_3.cab` | |
 | `rar4.rar` | `test_read_format_rar.rar` | |
-| `rar4-encrypted.rar` | `test_read_format_rar_encryption_data.rar` | not supported |
-| `rar4-encrypted-names.rar` | `test_read_format_rar_encryption_header.rar` | not supported |
+| `rar4-encrypted.rar` | `test_read_format_rar_encryption_data.rar` | `12345678` |
+| `rar4-encrypted-names.rar` | `test_read_format_rar_encryption_header.rar` | `12345678` |
 | `rar4-unicode.rar` | `test_read_format_rar_unicode.rar` | |
 | `rar5-hard-link.rar` | `test_read_format_rar5_hardlink.rar` | |
 | `rar5-links.rar` | `test_read_format_rar5_symlink.rar` | |

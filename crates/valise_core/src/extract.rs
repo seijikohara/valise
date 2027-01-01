@@ -483,7 +483,7 @@ struct StagingWriter<'a> {
     limit: Limit,
     /// Each folder stands before its content.
     folders: Vec<(EntryId, PathBuf)>,
-    /// The new paths of each file. More than one path means hard links.
+    /// The new paths of each file. More than one path means hard links or copies.
     targets: HashMap<EntryId, Vec<(EntryId, PathBuf)>>,
     symlinks: Vec<(EntryId, PathBuf)>,
     /// The targets of links that the archive stores as data.
@@ -683,7 +683,7 @@ impl<'a> StagingWriter<'a> {
                         }
                     }
                 }
-                EntryKind::File | EntryKind::HardLink => {
+                EntryKind::File | EntryKind::HardLink | EntryKind::Copy => {
                     let original = entry.original.unwrap_or(id);
                     self.targets.entry(original).or_default().push((id, path));
                 }
@@ -810,7 +810,11 @@ impl<'a> StagingWriter<'a> {
             .iter()
             .filter_map(|id| Some((archive.entry(*id).record?, *id)))
             .collect();
-        let known_size = ids.iter().filter_map(|id| archive.entry(*id).size);
+        // A copy has no data in the archive, but needs space on the disk.
+        let paths = self.targets.values().flatten().map(|(id, _)| *id);
+        let copies = paths.filter(|id| archive.entry(*id).kind == EntryKind::Copy);
+        let known_size = ids.iter().copied().chain(copies);
+        let known_size = known_size.filter_map(|id| archive.entry(id).size);
         self.limit.check(known_size.fold(0, u64::saturating_add))?;
 
         let (reader, mut meter) = archive.start(ids.iter().copied(), control);
@@ -1056,9 +1060,12 @@ impl<'a> StagingWriter<'a> {
         if start.is_apple_double() {
             free.append(&mut reserved);
         }
-        let mut written = None;
+        // The first file with the data, and the first file of each copy.
+        let mut written: Option<PathBuf> = None;
+        let mut names: HashMap<Option<usize>, PathBuf> = HashMap::new();
         for (link, path) in free {
-            if let Some(original) = &written {
+            let copy = self.archive.entry(link).copy;
+            if let Some(original) = names.get(&copy) {
                 let created = create_unique(&path, false, |path| fs::hard_link(original, path));
                 if !created.as_ref().is_err_and(is_unsupported) {
                     if let Some(((), path)) = self.accept(link, &path, created)? {
@@ -1072,9 +1079,11 @@ impl<'a> StagingWriter<'a> {
                 continue;
             };
             self.write_content(&file, &path, written.as_deref(), &mut data, buffer, meter)?;
-            self.set_attributes(&file, id, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
+            let source = copy.map_or(id, |_| link);
+            self.set_attributes(&file, source, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
                 .map_err(Error::file(&path))?;
             written.get_or_insert_with(|| path.clone());
+            names.entry(copy).or_insert_with(|| path.clone());
             self.add_file(link, path);
         }
         for (link, target) in reserved {
@@ -1085,7 +1094,8 @@ impl<'a> StagingWriter<'a> {
             let file = create_file(&source).map_err(Error::file(&source))?;
             let earlier = self.bytes;
             self.write_content(&file, &source, written.as_deref(), &mut data, buffer, meter)?;
-            self.set_attributes(&file, id, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
+            let attributes = self.archive.entry(link).copy.map_or(id, |_| link);
+            self.set_attributes(&file, attributes, DEFAULT_FILE_MODE, OWNER_FILE_MODE)
                 .map_err(Error::file(&source))?;
             written.get_or_insert_with(|| source.clone());
             self.postponed.push(Postponed {
@@ -1138,7 +1148,7 @@ impl<'a> StagingWriter<'a> {
         meter: &mut Meter,
     ) -> Result<(), Error> {
         if let Some(original) = original {
-            // The volume supports no hard links, so each name gets its own copy.
+            // The file is a copy, or the volume supports no hard links.
             let mut source = File::open(original).map_err(Error::file(original))?;
             let mut copy = |buffer: &mut [u8]| {
                 // The meter counts the data in the archive only once.

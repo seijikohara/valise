@@ -99,6 +99,20 @@ pub fn extract(archive: &Archive, destination: &Path) -> Result<Extraction, Erro
     archive.extract(&Selection::All, destination, &options, &Control::default())
 }
 
+/// Extracts the whole archive, and returns the content of the folder as in [`tree`].
+pub fn extract_with_password(
+    archive: &Archive,
+    destination: &Path,
+    password: Option<&str>,
+) -> Result<Vec<String>, Error> {
+    let options = ExtractOptions {
+        password: password.map(str::to_owned),
+        ..ExtractOptions::default()
+    };
+    archive.extract(&Selection::All, destination, &options, &Control::default())?;
+    Ok(tree(destination))
+}
+
 /// A trash in a folder. The second value lists its content as in [`tree`].
 pub fn trash(folder: &Path) -> (Trash, impl Fn() -> Vec<String> + use<>) {
     let place = folder.join("trash");

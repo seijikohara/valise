@@ -372,6 +372,7 @@ pub fn describe(record: &Record, path: String) -> Description {
         RecordKind::Symlink(_) => (LINK, None),
         RecordKind::HardLink(_) if has_own_data(record) => (FILE, record.size),
         RecordKind::HardLink(_) => ("hard link", None),
+        RecordKind::Copy(_) => ("copy", None),
         RecordKind::Special => ("device", None),
     };
     (path, kind, size)

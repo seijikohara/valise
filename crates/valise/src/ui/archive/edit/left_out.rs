@@ -19,7 +19,7 @@ use crate::{
     theme::{BODY, scaled},
     ui::{
         dialogs::{Report, report},
-        elements::quiet_icon,
+        elements::{notification, quiet_icon},
     },
     work::Work,
 };
@@ -137,15 +137,15 @@ impl ArchiveView {
     }
 }
 
-/// Adds the items that stayed outside to the message about a saved archive.
-pub(super) fn add_to_notice(notice: Notification, items: Vec<LeftOutItem>) -> Notification {
+/// Creates the message about a saved archive. The message also names the items that stayed
+/// outside.
+pub(super) fn saved_notice(text: String, items: Vec<LeftOutItem>) -> Notification {
     if items.is_empty() {
-        return notice;
+        return notification(text, None);
     }
     let message = title(items.len());
     let items = Rc::new(items);
-    notice
-        .message(message)
+    notification(text, Some(message.into()))
         .autohide(false)
         .action(move |_, _, cx| {
             let items = items.clone();

@@ -3,23 +3,29 @@
 #[cfg(test)]
 mod tests;
 
+use std::rc::Rc;
+
 use futures_channel::oneshot;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window,
+    App, AppContext as _, Axis, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathPromptOptions, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         alert::AlertVariant,
         button::{Button, ButtonVariants as _},
         dialog::DialogEntrance,
         h_flex,
+        label::Label,
         setting::{
-            SettingField, SettingGroup, SettingItem, SettingPage, Settings as Pages, SettingsState,
+            RenderOptions, SettingGroup, SettingItem, SettingPage, Settings as Pages, SettingsState,
         },
         switch::Switch,
         v_flex,
     },
-    div, px,
+    div,
+    prelude::FluentBuilder as _,
+    px, text,
 };
 use valise_core::CreateFormat;
 
@@ -171,9 +177,9 @@ impl SettingsView {
                     .is_some_and(|opener| opener.can_change && !opener.is_valise)
             })
             .collect();
-        let use_for_all = SettingField::render({
+        let use_for_all = {
             let view = view.clone();
-            move |_, _, _| {
+            move |_: &RenderOptions, _: &App| {
                 let (view, others) = (view.clone(), others.clone());
                 let button = Button::new("use-for-all")
                     .outline()
@@ -188,7 +194,7 @@ impl SettingsView {
                 // A narrow page stretches the field.
                 h_flex().child(button)
             }
-        });
+        };
         let hint = if desktop::get(cx).own_app().is_none() {
             "The Finder can open files only with the app bundle of Valise"
         } else {
@@ -198,7 +204,9 @@ impl SettingsView {
         let types = types.map(|(position, (file_type, opener))| {
             let view = view.clone();
             let (is_valise, can_change) = (opener.is_valise, opener.can_change);
-            let field = SettingField::render(move |_, _, _| {
+            let app = opener.name.as_deref().unwrap_or("no app");
+            let explanation = format!("{} opens with {app}", file_type.names());
+            let control = move |_: &RenderOptions, _: &App| {
                 let view = view.clone();
                 Switch::new(("open-with-valise", position))
                     .small()
@@ -208,18 +216,12 @@ impl SettingsView {
                     .on_change(move |is_on, _, cx| {
                         view.update(cx, |this, cx| this.set_openers([position], *is_on, cx));
                     })
-            });
-            let app = opener.name.as_deref().unwrap_or("no app");
-            SettingItem::new(file_type.label, field)
-                .id(file_type.label)
-                .description(format!("{} opens with {app}", file_type.names()))
+            };
+            setting(file_type.label, explanation, control).id(file_type.label)
         });
         page("File types", IconName::FileArchive)
-            .group(
-                SettingGroup::new()
-                    .item(SettingItem::new("All types", use_for_all).description(hint)),
-            )
-            .group(SettingGroup::new().title("Default app").items(types))
+            .group(SettingGroup::new().item(setting("All types", hint, use_for_all)))
+            .group(titled_group("Default app", types))
     }
 }
 
@@ -260,11 +262,17 @@ impl Render for SettingsView {
 }
 
 fn extraction_page(values: &Values) -> SettingPage {
-    let destination = SettingField::render(|_, _, cx| {
+    const EXTRACT_TO: &str = "Extract to";
+    let explanation = match values.destination {
+        Destination::SameFolder => "The items are next to the archive",
+        Destination::Ask => "You select a folder for each archive",
+        Destination::Folder => "All archives use the same folder",
+    };
+    let destination = setting(EXTRACT_TO, explanation, |_, cx| {
         let selected = Settings::get(cx).destination;
         choice(
             "destination",
-            "Extract to",
+            EXTRACT_TO,
             DESTINATIONS.map(|(_, label)| label),
             DESTINATIONS
                 .iter()
@@ -280,26 +288,19 @@ fn extraction_page(values: &Values) -> SettingPage {
                 }
             },
         )
-    });
-    let destination = SettingItem::new("Extract to", destination)
-        .id("Extract to")
-        .description(match values.destination {
-            Destination::SameFolder => "The items are next to the archive",
-            Destination::Ask => "You select a folder for each archive",
-            Destination::Folder => "All archives use the same folder",
-        });
+    })
+    .id(EXTRACT_TO);
     let folder = values.folder.as_deref();
     let folder = folder.filter(|_| values.destination == Destination::Folder);
     let folder = folder.map(|folder| {
-        let button = SettingField::render(|_, _, _| {
+        setting("Folder", format::path(folder), |_, _| {
             let button = Button::new("change-folder")
                 .outline()
                 .small()
                 .label("Change…")
                 .on_click(|_, _, cx| select_folder(cx));
             h_flex().child(button)
-        });
-        SettingItem::new("Folder", button).description(format::path(folder))
+        })
     });
     let extraction = SettingGroup::new()
         .item(select_value(
@@ -315,23 +316,23 @@ fn extraction_page(values: &Values) -> SettingPage {
         ))
         .item(destination)
         .items(folder);
-    let afterwards = SettingGroup::new()
-        .title("Afterwards")
-        .item(switch(
+    let afterwards = [
+        switch(
             "Move the archive to the Trash",
             "Valise moves the archive only after a complete extraction",
             |values| values.moves_to_trash,
             |values, is_on| values.moves_to_trash = is_on,
-        ))
-        .item(switch(
+        ),
+        switch(
             "Show the new items in the Finder",
             "The Finder selects the items in their folder",
             |values| values.reveals_items,
             |values, is_on| values.reveals_items = is_on,
-        ));
+        ),
+    ];
     page("Extraction", IconName::PackageOpen)
         .group(extraction)
-        .group(afterwards)
+        .group(titled_group("Afterwards", afterwards))
 }
 
 fn compression_page(values: &Values) -> SettingPage {
@@ -372,10 +373,12 @@ fn compression_page(values: &Values) -> SettingPage {
 }
 
 fn appearance_page() -> SettingPage {
-    let field = SettingField::render(|_, _, cx| text_size(Settings::get(cx)));
-    page("Appearance", IconName::ALargeSmall).group(SettingGroup::new().item(
-        SettingItem::new("Text size", field).description("The size of the text in all windows"),
-    ))
+    let text_size = setting(
+        "Text size",
+        "The size of the text in all windows",
+        |_, cx| text_size(Settings::get(cx)),
+    );
+    page("Appearance", IconName::ALargeSmall).group(SettingGroup::new().item(text_size))
 }
 
 /// Returns a page without the button that resets its settings.
@@ -385,6 +388,82 @@ fn page(title: &'static str, icon: IconName) -> SettingPage {
         .resettable(false)
 }
 
+/// Returns a group with a title.
+///
+/// The library shows the title without a node for VoiceOver, and the list of the pages can
+/// hide it. The element around the first setting has the title as its name.
+fn titled_group(
+    title: &'static str,
+    settings: impl IntoIterator<Item = SettingItem>,
+) -> SettingGroup {
+    let mut settings = settings.into_iter();
+    let first = settings.next().map(|mut first| {
+        if let SettingItem::Element { render, .. } = &mut first {
+            let content = render.clone();
+            *render = Rc::new(move |options, window, cx| {
+                div()
+                    .id("first-setting")
+                    .role(Role::Group)
+                    .aria_label(title)
+                    .w_full()
+                    .child(content(options, window, cx))
+                    .into_any_element()
+            });
+        }
+        first
+    });
+    SettingGroup::new()
+        .title(title)
+        .items(first)
+        .items(settings)
+}
+
+/// Returns a setting with a control on the right, or below the texts in a narrow dialog.
+///
+/// VoiceOver does not read the description of [`SettingItem::new`]. The function shows the
+/// same layout with a node for each text.
+fn setting<E: IntoElement>(
+    title: &'static str,
+    explanation: impl Into<SharedString>,
+    control: impl Fn(&RenderOptions, &App) -> E + 'static,
+) -> SettingItem {
+    let explanation = explanation.into();
+    let words = [title.into(), explanation.clone()];
+    SettingItem::render(move |options, _, cx| {
+        let is_narrow = options.layout() == Axis::Vertical;
+        let texts = v_flex()
+            .map(|this| {
+                if is_narrow {
+                    this.w_full()
+                } else {
+                    this.flex_1().max_w_3_5()
+                }
+            })
+            .child(Label::new(title).text_sm())
+            .child(
+                div()
+                    .size_full()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text!(explanation.clone())),
+            );
+        div()
+            .w_full()
+            .map(|this| {
+                if is_narrow {
+                    this.v_flex()
+                } else {
+                    this.h_flex().justify_between()
+                }
+            })
+            .gap_3()
+            .child(texts)
+            .child(div().id("field").child(control(options, cx)))
+    })
+    // The search of the settings compares the words.
+    .keywords::<_, SharedString>(words)
+}
+
 /// Returns a setting that is on or off. The title also identifies the setting.
 fn switch(
     title: &'static str,
@@ -392,13 +471,14 @@ fn switch(
     get: fn(&Values) -> bool,
     set: fn(&mut Values, bool),
 ) -> SettingItem {
-    let field = SettingField::switch(
-        move |cx| get(Settings::get(cx)),
-        move |is_on, cx| Settings::update(cx, |values| set(values, is_on)),
-    );
-    SettingItem::new(title, field)
-        .id(title)
-        .description(explanation)
+    setting(title, explanation, move |options, cx| {
+        Switch::new("check")
+            .accessibility_label(title)
+            .checked(get(Settings::get(cx)))
+            .with_size(options.size())
+            .on_click(move |is_on, _, cx| Settings::update(cx, |values| set(values, *is_on)))
+    })
+    .id(title)
 }
 
 /// Returns a setting with a few values.
@@ -410,7 +490,7 @@ fn select_value<T: Copy + PartialEq + 'static, const N: usize>(
     get: fn(&Values) -> T,
     set: fn(&mut Values, T),
 ) -> SettingItem {
-    let field = SettingField::render(move |_, _, cx| {
+    setting(title, explanation, move |_, cx| {
         let selected = get(Settings::get(cx));
         choice(
             id,
@@ -420,10 +500,8 @@ fn select_value<T: Copy + PartialEq + 'static, const N: usize>(
             false,
             move |index, _, cx| Settings::update(cx, |values| set(values, options[index].0)),
         )
-    });
-    SettingItem::new(title, field)
-        .id(title)
-        .description(explanation)
+    })
+    .id(title)
 }
 
 /// Selects one folder for all archives.
@@ -474,7 +552,7 @@ fn text_size(values: &Values) -> impl IntoElement + use<> {
             div()
                 .w_10()
                 .text_center()
-                .child(format!("{}%", values.text_percent())),
+                .child(text!(format!("{}%", values.text_percent()))),
         )
         .child(step("larger-text", "+", "Larger text", true))
         .child(
