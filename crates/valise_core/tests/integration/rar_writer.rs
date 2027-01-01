@@ -129,17 +129,21 @@ fn take_number(bytes: &mut &[u8]) -> u64 {
         .fold(0, |value, byte| (value << 7) | u64::from(byte & 0x7f))
 }
 
-/// Creates a header of RAR 5.
-pub fn header(kind: u64, flags: u64, fields: &[u8], records: &[u8], data_size: usize) -> Vec<u8> {
+/// Creates a header of RAR 5. A file has the size of its data even if it is empty.
+pub fn header(
+    kind: u64,
+    flags: u64,
+    fields: &[u8],
+    records: &[u8],
+    data_size: Option<usize>,
+) -> Vec<u8> {
     let has_records = u64::from(!records.is_empty());
-    let has_data = u64::from(data_size > 0) * 2;
+    let has_data = u64::from(data_size.is_some()) * 2;
     let mut header = [number(kind), number(flags | has_records | has_data)].concat();
     if has_records > 0 {
         header.extend(number(records.len() as u64));
     }
-    if has_data > 0 {
-        header.extend(number(data_size as u64));
-    }
+    header.extend(data_size.iter().flat_map(|size| number(*size as u64)));
     header.extend(fields);
     header.extend(records);
     let sized = [number(header.len() as u64), header].concat();
@@ -285,7 +289,7 @@ impl File {
         parts.collect()
     }
 
-    fn header(&self) -> Vec<u8> {
+    pub fn header(&self) -> Vec<u8> {
         let flags = self.flags | (u64::from(self.crc.is_some()) * 4);
         let mut fields = [flags, self.size, self.attributes].map(number).concat();
         fields.extend(&self.time);
@@ -302,7 +306,7 @@ impl File {
             .map(|hash| record(2, &[&[0], hash.as_slice()].concat()));
         let records = [&self.encryption, &self.records, &hash.unwrap_or_default()];
         let records = records.map(Vec::as_slice).concat();
-        header(2, self.part_flags, &fields, &records, self.data.len())
+        header(2, self.part_flags, &fields, &records, Some(self.data.len()))
     }
 }
 
@@ -320,7 +324,7 @@ pub fn volumes(parts: &[Vec<File>], names: Option<&Secret>) -> Vec<Vec<u8>> {
         };
         let mut archive = RAR5_SIGNATURE.to_vec();
         if let Some(secret) = names {
-            archive.extend(header(4, 0, &secret.fields(0, &[]), &[], 0));
+            archive.extend(header(4, 0, &secret.fields(0, &[]), &[], None));
         }
         let mut fields =
             vec![u8::from(count > 1) | u8::from(index > 0) << 1 | u8::from(is_solid) << 2];
@@ -329,16 +333,22 @@ pub fn volumes(parts: &[Vec<File>], names: Option<&Secret>) -> Vec<Vec<u8>> {
         }
         // The record has the position of a header that the archive does not contain.
         let locator = record(1, &[1, 0x80, 0x80, 1]);
-        archive.extend(hide(header(1, 0, &fields, &locator, 0)));
+        archive.extend(hide(header(1, 0, &fields, &locator, None)));
         for file in files {
             archive.extend(hide(file.header()));
             archive.extend(&file.data);
             // A service header with data.
-            archive.extend(hide(header(3, 0, &[0, 3, 0, 0, 1, 2, b'Q', b'O'], &[], 3)));
+            archive.extend(hide(header(
+                3,
+                0,
+                &[0, 3, 0, 0, 1, 2, b'Q', b'O'],
+                &[],
+                Some(3),
+            )));
             archive.extend(b"abc");
         }
         let has_next = u8::from(index + 1 < count);
-        archive.extend(hide(header(5, 0, &[has_next], &[], 0)));
+        archive.extend(hide(header(5, 0, &[has_next], &[], None)));
         archive
     };
     (0..).zip(parts).map(volume).collect()

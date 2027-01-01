@@ -276,6 +276,7 @@ struct Session<'a> {
 /// items before it. In most archives, a group has only one item.
 struct Group<'a> {
     reader: Reader<'a>,
+    /// The sorted numbers of the items.
     members: Vec<usize>,
     /// The number of members that libarchive reached.
     reached: usize,
@@ -285,9 +286,17 @@ struct Group<'a> {
     has_unproven_password: bool,
 }
 
+impl Group<'_> {
+    /// Returns whether libarchive reaches an item later.
+    fn follows(&self, index: usize) -> bool {
+        self.members[self.reached..].binary_search(&index).is_ok()
+    }
+}
+
 /// The content of an item.
 struct Content<'s, 'a> {
     source: ContentSource<'s, 'a>,
+    version: Version,
     /// Turns an error of libarchive into an error of this crate.
     volumes: &'a Volumes,
     control: &'a Control,
@@ -295,7 +304,7 @@ struct Content<'s, 'a> {
     check: Option<Check>,
     /// Whether an error means that the password is wrong.
     doubts_password: bool,
-    /// Whether the right checksum proves the password.
+    /// Whether the content proved the password.
     proves_password: bool,
 }
 
@@ -310,13 +319,14 @@ impl<'a> Session<'a> {
     fn is_unreachable(&self, index: usize) -> bool {
         self.group
             .as_ref()
-            .is_some_and(|group| group.is_broken && group.members[group.reached..].contains(&index))
+            .is_some_and(|group| group.is_broken && group.follows(index))
     }
 
     /// Starts to read an item. `wanted` contains the items that the caller needs later.
     fn open(&mut self, index: usize, wanted: &Wanted) -> Result<Content<'_, 'a>, Error> {
         let item = &self.layout.items[index];
         let (volumes, control, is_proven) = (self.volumes, self.control, self.is_proven);
+        let version = self.layout.version;
         let stored_size = item.stored_size();
         if !item.is_complete {
             return Err(Error::damaged("the archive does not contain all data"));
@@ -343,6 +353,7 @@ impl<'a> Session<'a> {
         let is_link = matches!(&item.header, Header::Rar5(header) if header.is_link);
         Ok(Content {
             source,
+            version,
             volumes,
             control,
             check: (!is_link).then(|| Check::new(item, key)),
@@ -368,8 +379,7 @@ impl<'a> Session<'a> {
     /// Moves libarchive to a compressed item.
     fn advance(&mut self, index: usize, wanted: &Wanted) -> Result<&mut Group<'a>, Error> {
         let (volumes, control) = (self.volumes, self.control);
-        let is_member = |group: &Group| group.members[group.reached..].contains(&index);
-        let group = match self.group.take().filter(is_member) {
+        let group = match self.group.take().filter(|group| group.follows(index)) {
             Some(group) => group,
             None => self.open_group(index, wanted)?,
         };
@@ -384,7 +394,7 @@ impl<'a> Session<'a> {
                 Err(error) => library::to_error(volumes, control, error),
             };
             group.is_broken = true;
-            return Err(explain(error, has_unproven_password));
+            return Err(explain(error, self.layout.version, has_unproven_password));
         }
         Ok(group)
     }
@@ -430,11 +440,15 @@ impl<'a> Session<'a> {
 }
 
 /// Turns an error about the data into an error about the password if the password can be wrong.
-/// The error about an unsupported function stays, because it can be true.
-fn explain(error: Error, doubts_password: bool) -> Error {
-    match error {
-        Error::Damaged { .. } if doubts_password => Error::WrongPassword,
-        error => error,
+fn explain(error: Error, version: Version, doubts_password: bool) -> Error {
+    match (&error, version) {
+        _ if !doubts_password => error,
+        (Error::Damaged { .. }, _) => Error::WrongPassword,
+        // RAR uses only the functions of RAR 5 that libarchive supports. Random data seems to
+        // use other ones.
+        (Error::Unsupported(_), Version::Rar5) => Error::WrongPassword,
+        // libarchive does not support some functions of RAR 4. Random data seldom uses them.
+        _ => error,
     }
 }
 
@@ -456,12 +470,13 @@ impl Content<'_, '_> {
                 library::to_error(self.volumes, self.control, error)
             }),
         };
-        let count = result.map_err(|error| explain(error, self.doubts_password))?;
+        let count = result.map_err(|error| explain(error, self.version, self.doubts_password))?;
         check.update(&buffer[..count]);
         if count == 0 {
             let result = check.finish();
             self.check = None;
-            self.proves_password = result.map_err(|error| explain(error, self.doubts_password))?;
+            self.proves_password =
+                result.map_err(|error| explain(error, self.version, self.doubts_password))?;
         }
         Ok(count)
     }
@@ -476,7 +491,8 @@ struct Check {
     hash: Option<(Box<blake2sp::State>, [u8; 32])>,
     /// The key that changed the checksums.
     key: Option<Rc<Key>>,
-    has_content: bool,
+    /// Whether the right checksums prove the password.
+    concerns_password: bool,
 }
 
 impl Check {
@@ -489,7 +505,9 @@ impl Check {
                 .hash
                 .map(|hash| (Box::new(blake2sp::State::new()), hash)),
             key,
-            has_content: item.size > 0,
+            concerns_password: item.lock.is_some()
+                && item.size > 0
+                && (item.checksums.crc.is_some() || item.checksums.hash.is_some()),
         }
     }
 
@@ -503,8 +521,7 @@ impl Check {
         }
     }
 
-    /// Returns whether a checksum proves that the content is right. The function fails for wrong
-    /// content.
+    /// Returns whether the content proves the password. The function fails for wrong content.
     fn finish(&self) -> Result<bool, Error> {
         if self.rest > 0 {
             return Err(Error::damaged("the data ends too early"));
@@ -519,6 +536,6 @@ impl Check {
         if !is_right {
             return Err(Error::damaged("the checksum is wrong"));
         }
-        Ok(self.has_content && (self.crc.is_some() || self.hash.is_some()))
+        Ok(self.concerns_password)
     }
 }

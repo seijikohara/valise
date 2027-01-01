@@ -328,6 +328,16 @@ fn each_file_can_have_its_own_password() {
         assert!(matches!(error, Error::WrongPassword), "{error}");
     }
 
+    // The right checksum of a file without a password proves nothing.
+    let secret = Secret {
+        has_check: false,
+        ..first
+    };
+    let files = [files[0].clone(), solid[0].clone().encrypted(&secret)];
+    let archive = open_data(&self::archive(&files, None), None).unwrap();
+    let error = verify(&archive, "second").unwrap_err();
+    assert!(matches!(error, Error::WrongPassword), "{error}");
+
     // A file without a password can need the content of an encrypted file.
     let files = [solid[0].clone().encrypted(&first), solid[1].clone()];
     let archive = open_data(&self::archive(&files, None), None).unwrap();
@@ -363,6 +373,23 @@ fn rejects_a_wrong_password_for_rar_5() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn rejects_all_wrong_passwords_without_a_proof() {
+    let secret = Secret {
+        rounds: 0,
+        has_check: false,
+        ..Secret::new("password")
+    };
+    let files = encrypt(&solid_files().0[..1], &secret);
+    let archive = open_data(&archive(&files, None), None).unwrap();
+    // libarchive has different errors for random data.
+    for number in 0..500 {
+        let password = number.to_string();
+        let error = read_with(&archive, "test1.bin", Some(&password)).unwrap_err();
+        assert!(matches!(error, Error::WrongPassword), "{password}: {error}");
     }
 }
 
@@ -449,7 +476,7 @@ fn explains_an_unknown_encryption_of_rar() {
         );
         files[1].encryption[index] = old;
     }
-    let names = header(4, 0, &[&[1, 0, 15], [7; 16].as_slice()].concat(), &[], 0);
+    let names = header(4, 0, &[&[1, 0, 15], [7; 16].as_slice()].concat(), &[], None);
     let data = [b"Rar!\x1a\x07\x01\x00", names.as_slice(), &[1; 64]].concat();
     let error = open_data(&data, None).unwrap_err();
     assert!(matches!(error, Error::Unsupported(_)), "{error}");
