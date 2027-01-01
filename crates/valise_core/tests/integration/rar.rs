@@ -227,6 +227,10 @@ fn reads_encrypted_volumes_of_rar_4() {
         assert!(damage.contains("the next part"), "{damage}");
         let error = read_with(&archive, name, Some(RAR4_PASSWORD)).unwrap_err();
         assert!(matches!(error, Error::Damaged { .. }), "{error}");
+        // No file can prove the password, which is no reason to call it wrong.
+        let result = check_password(&archive, RAR4_PASSWORD);
+        assert_eq!(result.is_ok(), hides_names, "{result:?}");
+        assert!(!matches!(result, Err(Error::WrongPassword)));
     }
 }
 
@@ -371,7 +375,11 @@ fn each_file_can_have_its_own_password() {
     for (name, password) in [("test1.bin", "second"), ("second", "first")] {
         let error = read_with(&archive, name, Some(password)).unwrap_err();
         assert!(matches!(error, Error::WrongPassword), "{error}");
+        // The user can enter the password of each file.
+        check_password(&archive, password).unwrap();
     }
+    let error = check_password(&archive, "third").unwrap_err();
+    assert!(matches!(error, Error::WrongPassword), "{error}");
 
     // The right checksum of a file without a password proves nothing.
     let secret = Secret {
@@ -771,6 +779,28 @@ fn a_file_of_rar_4_can_have_another_password() {
         );
     }
     assert!(read_with(&opened, "test.txt", Some(RAR4_PASSWORD)).is_ok());
+
+    // The start of the file is random data without its own password.
+    let start = |password| {
+        let id = find(&opened, "test.txt");
+        opened.read(id, 5, Some(password), &Control::default())
+    };
+    assert_eq!(start(RAR4_PASSWORD).unwrap().data, b"test ");
+    let error = start("12345678").unwrap_err();
+    assert!(matches!(error, Error::Damaged { .. }), "{error}");
+}
+
+#[test]
+fn a_compression_without_support_does_not_reject_the_password() {
+    /// A method that no version of RAR uses.
+    const UNKNOWN_METHOD: u8 = 0x36;
+    let mut blocks = Rar4Block::from_fixture("rar4-encrypted.rar");
+    for block in blocks.iter_mut().filter(|block| block.is_file()) {
+        block.fields[18] = UNKNOWN_METHOD;
+    }
+    let opened = open_data(&rar4(&blocks, false), None).unwrap();
+    let error = check_password(&opened, "12345678").unwrap_err();
+    assert!(matches!(error, Error::Unsupported(_)), "{error}");
 }
 
 #[test]

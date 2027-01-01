@@ -56,6 +56,13 @@ pub(super) enum KeyParameters {
     },
 }
 
+impl KeyParameters {
+    /// Returns whether the archive contains the bytes that prove the password.
+    pub fn has_check(&self) -> bool {
+        matches!(self, Self::Rar5 { check: Some(_), .. })
+    }
+}
+
 /// The keys of a password.
 pub(super) struct Key {
     cipher: CipherKey,

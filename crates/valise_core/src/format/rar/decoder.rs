@@ -13,7 +13,7 @@ use valise_libarchive::Reader;
 use super::{
     Header, Item, Layout, Version,
     data::{ItemData, ItemReader, Source, Unlocked},
-    keys::{BLOCK_SIZE, Key, Keys},
+    keys::{Key, Keys},
     rar4,
     rar5::{self, Link},
     scan::{check_password, scan},
@@ -269,15 +269,25 @@ impl Decoder for RarDecoder {
         volumes: &Volumes,
         password: &str,
         control: &Control,
-        record: usize,
+        record: Option<usize>,
     ) -> Result<bool, Error> {
         let password = Password::new(&self.layout, volumes, Some(password), control)?;
-        if password.is_certain(record)? || password.is_proven(None)? {
-            Ok(true)
-        } else {
-            Err(Error::WrongPassword)
+        match record {
+            Some(index) => password.opens(index),
+            None => password.opens_any(),
         }
     }
+}
+
+/// What the content of the files tells about a password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Proof {
+    /// A file has the right checksum.
+    Right,
+    /// Some files have invalid data, and no file has the right checksum.
+    Wrong,
+    /// No file tells the result.
+    Missing,
 }
 
 /// The password of an operation, and what the archive tells about it.
@@ -286,9 +296,8 @@ struct Password<'a> {
     volumes: &'a Volumes,
     control: &'a Control,
     keys: Keys<'a>,
-    /// Whether the content of a file proved the password. `None` means that no search for such a
-    /// file occurred.
-    is_proven: Cell<Option<bool>>,
+    /// The result of the last search for a file that proves the password.
+    proof: Cell<Option<Proof>>,
 }
 
 impl<'a> Password<'a> {
@@ -308,8 +317,56 @@ impl<'a> Password<'a> {
             volumes,
             control,
             keys,
-            is_proven: Cell::new(None),
+            proof: Cell::new(None),
         })
+    }
+
+    /// Returns whether the password opens an item, or `false` if only the data can tell. The
+    /// caller reads only the start of the item, so it does not reach the checksum.
+    fn opens(&self, index: usize) -> Result<bool, Error> {
+        if self.is_certain(index)? {
+            return Ok(true);
+        }
+        // Each file can have its own password, so another file is not the best proof.
+        let is_small = self.efforts().nth(index).is_some_and(|n| n <= PROOF_SIZE);
+        if is_small && self.layout.items[index].proves_password() {
+            return self.read_all(index).map(|()| true);
+        }
+        self.has_proof()
+    }
+
+    /// Returns whether the password opens a file of the archive, or `false` if only the data can
+    /// tell.
+    fn opens_any(&self) -> Result<bool, Error> {
+        if self.layout.hidden.is_some() {
+            return Ok(true);
+        }
+        let locks = self.layout.items.iter().filter_map(|item| item.lock);
+        let mut known = Vec::new();
+        for parameters in locks.map(|lock| lock.parameters) {
+            if known.len() == PROOF_FILES {
+                break;
+            }
+            if !parameters.has_check() || known.contains(&parameters) {
+                continue;
+            }
+            match self.keys.get(&parameters) {
+                Ok(_) => return Ok(true),
+                Err(Error::WrongPassword) => known.push(parameters),
+                Err(error) => return Err(error),
+            }
+        }
+        self.has_proof()
+    }
+
+    /// Returns whether the content of a file proves the password, or `false` if no file tells the
+    /// result.
+    fn has_proof(&self) -> Result<bool, Error> {
+        match self.search(None)? {
+            Proof::Right => Ok(true),
+            Proof::Wrong => Err(Error::WrongPassword),
+            Proof::Missing => Ok(false),
+        }
     }
 
     /// Returns the key and the first value of CBC for an item, and whether the headers prove
@@ -340,68 +397,73 @@ impl<'a> Password<'a> {
         Ok(true)
     }
 
-    /// Returns whether the content of a file proves the password. Reads files until the first one
-    /// with the right checksum. `failed` is a file that the caller read without success.
-    fn is_proven(&self, failed: Option<usize>) -> Result<bool, Error> {
-        if let Some(is_proven) = self.is_proven.get() {
-            return Ok(is_proven);
+    /// Searches for a file that proves the password. Reads files until the first one with the
+    /// right checksum. `failed` is a file that the caller read without success.
+    fn search(&self, failed: Option<usize>) -> Result<Proof, Error> {
+        if let Some(proof) = self.proof.get() {
+            return Ok(proof);
         }
         // An error during the search must not start another one.
-        self.is_proven.set(Some(false));
-        let mut buffer = vec![0; PROOF_BUFFER_SIZE];
+        self.proof.set(Some(Proof::Wrong));
+        let (mut is_wrong, mut is_unclear) = (false, false);
         for index in self.candidates(failed) {
-            let mut session = Session::new(self, self.volumes.reader(self.control));
-            let result = session
-                .open(index, &Wanted::new([]))
-                .and_then(|mut content| {
-                    while content.read(&mut buffer)? > 0 {
-                        self.control.check()?;
-                    }
-                    Ok(())
-                });
-            match result {
-                Ok(()) | Err(Error::Damaged { .. } | Error::Unsupported(_)) => {}
+            match self.read_all(index) {
+                Ok(()) => return Ok(Proof::Right),
+                // libarchive does not support some functions of RAR 4, whose files are intact.
+                Err(Error::Unsupported(_)) if self.layout.version == Version::Rar4 => {
+                    is_unclear = true;
+                }
                 // A file can have its own password.
-                Err(Error::WrongPassword) => {}
+                Err(Error::Damaged { .. } | Error::Unsupported(_) | Error::WrongPassword) => {
+                    is_wrong = true;
+                }
                 Err(error) => return Err(error),
             }
-            if self.is_proven.get() == Some(true) {
-                return Ok(true);
-            }
         }
-        Ok(false)
+        let proof = match is_wrong && !is_unclear {
+            true => Proof::Wrong,
+            false => Proof::Missing,
+        };
+        self.proof.set(Some(proof));
+        Ok(proof)
+    }
+
+    /// Reads the content of an item to compare it with its checksum.
+    fn read_all(&self, index: usize) -> Result<(), Error> {
+        let mut session = Session::new(self, self.volumes.reader(self.control));
+        let mut content = session.open(index, &Wanted::new([]))?;
+        let mut buffer = vec![0; PROOF_BUFFER_SIZE];
+        while content.read(&mut buffer)? > 0 {
+            self.control.check()?;
+        }
+        Ok(())
     }
 
     /// Returns the files that can prove the password within the limits of the search. The first
     /// ones need the least data.
     fn candidates(&self, failed: Option<usize>) -> Vec<usize> {
-        let mut found = Vec::new();
-        let mut group_size = 0_u64;
-        for (index, item) in self.layout.items.iter().enumerate() {
-            let mut size = item.size.max(item.stored_size());
-            if item.is_compressed() {
-                // The decompression starts with the first item of the group.
-                group_size = if item.is_solid { group_size } else { 0 }.saturating_add(size);
-                size = group_size;
-            }
-            if item.proves_password() && item.is_complete && Some(index) != failed {
-                found.push((size, index));
-            }
-        }
+        let items = self.layout.items.iter().zip(self.efforts()).enumerate();
+        let mut found: Vec<(u64, usize)> = items
+            .filter(|(index, _)| Some(*index) != failed)
+            .filter(|(_, (item, _))| item.proves_password() && item.problem().is_none())
+            .map(|(index, (_, size))| (size, index))
+            .collect();
         found.sort_unstable();
-        // Without a failed file, the smallest file is the only way to check the password. Its
-        // size is no reason to call a right password wrong.
-        let mut rest = match (failed, found.first()) {
-            (None, Some((smallest, _))) => PROOF_SIZE.max(*smallest),
-            _ => PROOF_SIZE,
-        };
-        let is_in_limit = |(size, _): &(u64, usize)| {
-            let free = rest.checked_sub(*size);
-            rest = free.unwrap_or_default();
-            free.is_some()
-        };
-        let found = found.into_iter().take(PROOF_FILES).take_while(is_in_limit);
-        found.map(|(_, index)| index).collect()
+        within_limits(&found)
+    }
+
+    /// Returns the number of bytes that a complete reading of each item needs.
+    fn efforts(&self) -> impl Iterator<Item = u64> {
+        let mut group_size = 0_u64;
+        self.layout.items.iter().map(move |item| {
+            let size = item.size.max(item.stored_size());
+            if !item.is_compressed() {
+                return size;
+            }
+            // The decompression starts with the first item of the group.
+            group_size = if item.is_solid { group_size } else { 0 }.saturating_add(size);
+            group_size
+        })
     }
 
     /// Turns an error about the data of an item into an error about the password if the password
@@ -416,13 +478,33 @@ impl<'a> Password<'a> {
             // libarchive does not support some functions of RAR 4. Random data seldom uses them.
             _ => return error,
         };
-        match self.is_proven(Some(index)) {
+        match self.search(Some(index)) {
             // Each file can have its own password, and nothing proves the one of this file.
-            Ok(true) => Error::damaged(format!("{reason}, or the file has another password")),
-            Ok(false) => Error::WrongPassword,
+            Ok(Proof::Right) => {
+                Error::damaged(format!("{reason}, or the file has another password"))
+            }
+            Ok(Proof::Wrong | Proof::Missing) => Error::WrongPassword,
             Err(error) => error,
         }
     }
+}
+
+/// Returns the numbers of the first files within the limits of the search. `files` contains the
+/// size and the number of each file, and starts with the smallest one.
+fn within_limits(files: &[(u64, usize)]) -> Vec<usize> {
+    // The smallest file is the best proof. Its size is no reason to call a right password wrong.
+    let mut rest = files
+        .first()
+        .map_or(0, |(smallest, _)| PROOF_SIZE.max(*smallest));
+    let mut found = Vec::new();
+    for (size, index) in files.iter().take(PROOF_FILES) {
+        let Some(free) = rest.checked_sub(*size) else {
+            break;
+        };
+        rest = free;
+        found.push(*index);
+    }
+    found
 }
 
 /// Reads the content of several items.
@@ -490,11 +572,8 @@ impl<'p, 'a> Session<'p, 'a> {
     fn open(&mut self, index: usize, wanted: &Wanted) -> Result<Content<'_, 'a>, Error> {
         let password = self.password;
         let item = &password.layout.items[index];
-        if item.is_lost_link {
-            return Err(Error::damaged("the target of the link is invalid"));
-        }
-        if !item.is_complete {
-            return Err(Error::damaged("the archive does not contain all data"));
+        if let Some(problem) = item.problem() {
+            return Err(Error::damaged(problem));
         }
         // The target of a link in RAR 5 is a part of the header.
         let has_check = item.link().is_none();
@@ -506,9 +585,6 @@ impl<'p, 'a> Session<'p, 'a> {
                 is_certain: true,
                 check: has_check.then(|| Check::new(item, None)),
             });
-        }
-        if item.lock.is_some() && !item.stored_size().is_multiple_of(BLOCK_SIZE as u64) {
-            return Err(Error::damaged("the size of the encrypted data is invalid"));
         }
         let key = match &item.checksums.key {
             Some(parameters) => Some(password.keys.get(parameters)?.0),
@@ -632,7 +708,7 @@ impl Content<'_, '_> {
             self.check = None;
             result.map_err(explain)?;
             if password.layout.items[self.index].proves_password() {
-                password.is_proven.set(Some(true));
+                password.proof.set(Some(Proof::Right));
             }
         }
         Ok(count)
@@ -711,6 +787,18 @@ mod tests {
         let mut records = found.records.iter().zip(&expected.records);
         let (found, expected) = records.find(|(found, expected)| found != expected)?;
         Some(format!("{found:?} is not equal to {expected:?}"))
+    }
+
+    #[test]
+    fn the_search_for_a_proof_always_reads_the_smallest_file() {
+        let large = PROOF_SIZE * 3;
+        assert_eq!(within_limits(&[]), []);
+        assert_eq!(within_limits(&[(large, 4), (large + 1, 2)]), [4]);
+        assert_eq!(within_limits(&[(1, 7), (large, 2), (large, 3)]), [7]);
+        let half = PROOF_SIZE / 2;
+        assert_eq!(within_limits(&[(half, 1), (half, 0), (half, 2)]), [1, 0]);
+        let files: Vec<(u64, usize)> = (0..20).map(|index| (1, index)).collect();
+        assert_eq!(within_limits(&files).len(), PROOF_FILES);
     }
 
     #[test]

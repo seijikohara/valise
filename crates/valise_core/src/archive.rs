@@ -303,9 +303,10 @@ impl Archive {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::WrongPassword`] for a wrong password. Some RAR archives contain no proof
-    /// except the checksums of the files. The function then also returns the error for the right
-    /// password if all files within the limits of the search are damaged.
+    /// Returns [`Error::WrongPassword`] for a wrong password. Each file can have its own password,
+    /// so the password of one file is enough. Some RAR archives contain no proof except the
+    /// checksums of the files. The function then also returns the error for the right password if
+    /// all files within the limits of the search are damaged.
     pub fn check_password(&self, password: &str, control: &Control) -> Result<(), Error> {
         let smallest = self
             .ids()
@@ -317,22 +318,23 @@ impl Archive {
         let Some(id) = smallest else {
             return Ok(());
         };
-        if self.check_record_password(self.entry(id).record, password, control)? {
+        if self.check_record_password(None, password, control)? {
             return Ok(());
         }
         self.read(id, 0, Some(password), control).map(|_| ())
     }
 
-    /// Checks the password of a record. Returns `false` if only the data can tell the result.
+    /// Checks the password of a record, or of any record without a number. Returns `false` if only
+    /// the data can tell the result.
     fn check_record_password(
         &self,
         record: Option<usize>,
         password: &str,
         control: &Control,
     ) -> Result<bool, Error> {
-        let Some(record) = record.filter(|_| !password.is_empty()) else {
+        if password.is_empty() {
             return Ok(false);
-        };
+        }
         self.check_unchanged()?;
         let decoder = &self.shared.listing.decoder;
         decoder.check_password(self.volumes(), password, control, record)

@@ -147,6 +147,20 @@ impl Item {
         self.size == 0 || self.stored_size() == 0
     }
 
+    /// Returns the reason why no password can open the item.
+    fn problem(&self) -> Option<&'static str> {
+        let is_block = self.stored_size().is_multiple_of(keys::BLOCK_SIZE as u64);
+        if self.is_lost_link {
+            Some("the target of the link is invalid")
+        } else if !self.is_complete {
+            Some("the archive does not contain all data")
+        } else if self.lock.is_some() && !self.is_empty() && !is_block {
+            Some("the size of the encrypted data is invalid")
+        } else {
+            None
+        }
+    }
+
     /// Returns whether the right content proves the password.
     fn proves_password(&self) -> bool {
         let has_checksum = self.checksums.crc.is_some() || self.checksums.hash.is_some();
