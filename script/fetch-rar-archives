@@ -6,8 +6,8 @@
 #
 # No free program creates RAR archives. The archives come from the tests of
 # libarchive and of rarfile, and RAR created them. The folder "plain" contains the
-# archives without a password. The script compares each file with its Git object,
-# so the content cannot change.
+# archives that Valise reads without a password. The script compares each file with
+# its Git object, so the content cannot change.
 set -euo pipefail
 
 readonly folder="${1:?Usage: script/fetch-rar-archives <folder>}"
@@ -60,6 +60,7 @@ f01e63aac6e3f899cf30c505fcf50bef46e44154 rar5-psw.rar
 ed6d2f1b4bfb7555897312f8687b6026bb2ed432 rar5-hpsw.rar
 dd1beabf48e5981759fe94cae31ed5261447b02a rar3-comment-psw.rar
 37210ad622d6e4530340a232143344bf722733a9 rar3-comment-hpsw.rar
+7453ac0fb56b441aa72513c14d38f8a098525a66 unicode.rar
 FILES
 
 fetch_from_libarchive "$plain" <<'FILES'
@@ -148,6 +149,5 @@ b32a508b7df990ee7c82faa9d696d3f8e2993c16 rar5-symlink-unix.rar
 d4f55a2f859d0c7b422b99e111db4fc5e8b7e34f rar5-vols.part2.rar
 ba6e9924a6db984d321364b8788301cda8c3bfba rar5-vols.part3.rar
 b1d72bb722beb61852858674bfd00c7df2106fa0 seektest.rar
-7453ac0fb56b441aa72513c14d38f8a098525a66 unicode.rar
 93de5b1f02f023abfd35e8577fc90ea899ef4f89 unicode2.rar
 FILES

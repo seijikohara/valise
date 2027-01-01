@@ -42,7 +42,7 @@ jobs:
           VALISE_RAR_ARCHIVES: ${{ runner.temp }}/rar-archives
         run: |
           script/fetch-rar-archives "$VALISE_RAR_ARCHIVES"
-          cargo test --package valise_core --locked -- --ignored
+          cargo test --package valise_core --locked --no-fail-fast -- --ignored
       - name: Check the documentation
         env:
           RUSTDOCFLAGS: -D warnings

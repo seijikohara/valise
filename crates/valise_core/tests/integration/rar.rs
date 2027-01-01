@@ -1032,7 +1032,7 @@ fn reads_the_archives_of_other_projects() {
 
 #[test]
 #[ignore = "needs the folder VALISE_RAR_ARCHIVES with the files of script/fetch-rar-archives"]
-fn reads_the_encrypted_archives_of_other_projects() {
+fn reads_the_encrypted_archives_of_other_projects_but_no_solid_rar4() {
     let folder = archives_of_other_projects();
     let path = |name: &str| folder.join(format!("{name}.rar"));
     let assert_hidden = |name: &str| {
@@ -1071,8 +1071,11 @@ fn reads_the_encrypted_archives_of_other_projects() {
     assert_contents(&archive, "password", &contents);
     let archive = assert_hidden("test_read_format_rar5_solid_encrypted_filenames");
     assert_contents(&archive, "password", &contents);
-    let error = open_with(&path("test_read_format_rar4_solid_encrypted"), None).unwrap_err();
-    assert!(matches!(error, Error::Unsupported(_)), "{error}");
+    // libarchive cannot read the solid archives of RAR 4.
+    for name in ["test_read_format_rar4_solid_encrypted", "unicode"] {
+        let error = open_with(&path(name), None).unwrap_err();
+        assert!(matches!(error, Error::Unsupported(_)), "{name}: {error}");
+    }
 
     // The checksums of both files are equal.
     for archive in [
